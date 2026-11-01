@@ -355,10 +355,13 @@ class RealBackendFlow(unittest.TestCase):
         self.assertIn('켜짐', screen)
         self.assertEqual(self.box.hub_row(self.root)['power'], 'on')
         term.send(b'x')
-        term.wait_for('[y/N]', timeout=30)  # the backend's own question, on the plain terminal
-        term.send(b'y\r')
-        term.wait_for('껐습니다', timeout=120)
-        term.wait_for('꺼짐', timeout=20)  # the refresh after the action
+        asked = term.wait_for('이 프로젝트를 끕니다', timeout=30)  # the question is a popup inside the list TUI
+        self.assertNotIn('[y/N]', asked)
+        self.assertIn('y/Enter 끄기', asked)
+        term.send(b'y')  # no Enter and no plain-terminal prompt: y answers the popup
+        done = term.wait_for('껐습니다', timeout=120)
+        self.assertIn('Workbench Hub', done)  # still in the TUI
+        term.wait_for('꺼짐', timeout=20)  # the refresh after the stop
         term.send(b'q')
         self.assertEqual(term.wait_exit(), 0, term.text())
         self.assertEqual(self.box.backends(), {})

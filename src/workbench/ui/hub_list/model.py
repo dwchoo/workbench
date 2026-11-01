@@ -49,6 +49,12 @@ class PowerOffAll:
 
 
 @dataclass(frozen=True)
+class StopAnswer:
+    """The answer to the in-TUI stop question (y/Enter = ``yes``; n/Esc = no)."""
+    yes: bool
+
+
+@dataclass(frozen=True)
 class Refresh:
     pass
 
@@ -67,6 +73,43 @@ class Modal:
     @property
     def text(self) -> str:
         return f'"{self.entry.name}"을(를) 켤까요? [y/N]'
+
+
+STOP_PROMPT = "y/Enter 끄기  n/Esc 취소"
+RESULT_PROMPT = "아무 키나 누르면 닫습니다"
+CHECKING_TEXT = "끌 작업을 확인하는 중…"
+STOPPING_TEXT = "중지 중…"
+STOP_BUSY_NOTICE = "중지가 진행 중입니다. 끝날 때까지 기다리세요"
+
+
+@dataclass(frozen=True)
+class StopDialog:
+    """The in-TUI question of ``x``/``X``: the projects that will be stopped with their active work
+    (``pending`` = ``((entry, active), ...)``) and the rows that are not asked (``held``)."""
+    pending: tuple
+    held: tuple
+    everything: bool
+
+    @property
+    def lines(self) -> list[str]:
+        import json
+        out = [f"켜진 WB 프로젝트 {len(self.pending)}개를 모두 끕니다:" if self.everything
+               else "이 프로젝트를 끕니다:"]
+        for entry, active in self.pending:
+            out.append(f'  "{entry.name}"  {entry.root}')
+            if active:
+                out.append("    active work:")
+                out.extend(f"      - {json.dumps(item, ensure_ascii=False, sort_keys=True)}" for item in active)
+            else:
+                out.append("    active work 없음")
+        if self.held:
+            out.append(f"  상태 불명·종료 중 {len(self.held)}개는 끄지 않습니다")
+        out.append("backend, 두 OMP session과 host shell을 끕니다.")
+        return out
+
+    @property
+    def text(self) -> str:
+        return f"{len(self.pending)}개를 끌까요? {STOP_PROMPT}"
 
 
 def entry_of(row: dict) -> registry.Entry:
@@ -161,6 +204,61 @@ class HubListModel:
         self.connected = True
         self.notice = ""
         self.modal: Modal | None = None
+        self.stop_dialog: StopDialog | None = None
+        self.busy = ""  # status line text while a stop runs in the background ("" = idle)
+        self.result: tuple = ()  # lines of the finished stop, shown until a key is pressed
+
+    @property
+    def dialog_lines(self) -> list[str]:
+        """The popup body (the stop question or the stop result), top to bottom; empty = no popup."""
+        if self.stop_dialog is not None:
+            return self.stop_dialog.lines
+        return list(self.result)
+
+    @property
+    def prompt(self) -> str:
+        """The status-line text of whatever is pending (question, busy or result); "" = none."""
+        if self.modal is not None:
+            return self.modal.text
+        if self.stop_dialog is not None:
+            return self.stop_dialog.text
+        if self.busy:
+            return self.notice or self.busy
+        return RESULT_PROMPT if self.result else ""
+
+    def begin_stop(self, text: str = CHECKING_TEXT) -> None:
+        self.busy = text
+
+    def open_stop_dialog(self, pending: list, held: tuple = (), everything: bool = False) -> None:
+        self.busy = ""
+        self.stop_dialog = StopDialog(tuple((entry, list(active)) for entry, active in pending), tuple(held),
+                                      everything)
+
+    def finish_stop(self, items: list, everything: bool) -> None:
+        """Items of ``projects.power_off_all`` (and the held ones): the notice, plus a result popup when
+        there is more than one line to read or something did not stop."""
+        from workbench.hub import projects
+        self.busy, self.stop_dialog = "", None
+        if items and all(item.status == projects.DECLINED for item in items):
+            self.notice = "전체 끄기를 취소했습니다(아무것도 끄지 않았습니다)" if everything else \
+                f'"{items[0].entry.name}": 취소했습니다(아무것도 끄지 않았습니다)'
+            return
+        stopped = sum(item.status == projects.STOPPED for item in items)
+        failed = sum(item.failed for item in items)
+        if not everything and len(items) == 1:
+            item = items[0]
+            self.notice = f'"{item.entry.name}"을(를) 껐습니다' if item.status == projects.STOPPED \
+                else projects.stop_item_line(item)
+            if item.status != projects.STOPPED:
+                self.result = (projects.stop_item_line(item),)
+            return
+        self.result = tuple(projects.stop_item_line(item) for item in items)
+        self.notice = f"{stopped}개를 껐고 {failed}개를 끄지 못했습니다(상태 불명 포함)" if failed \
+            else f"{stopped}개 프로젝트를 껐습니다"
+
+    def stop_failed(self, reason: str) -> None:
+        self.busy, self.stop_dialog = "", None
+        self.notice = f"끄기를 마치지 못했습니다({reason}). 목록을 새로 고칩니다"
 
     @property
     def rows(self) -> list[dict]:
@@ -263,6 +361,22 @@ class HubListModel:
 
     def press(self, key: str):
         self.notice = ""
+        if self.result:  # the stop result is read, then any key closes it
+            self.result = ()
+            return None
+        if self.stop_dialog is not None:  # only y/Enter starts the stop, n/Esc cancels, the rest is ignored
+            if key in ("y", "enter"):
+                self.stop_dialog = None
+                self.busy = STOPPING_TEXT
+                return StopAnswer(True)
+            if key in ("n", "esc"):
+                self.stop_dialog = None
+                self.busy = STOPPING_TEXT
+                return StopAnswer(False)
+            return None
+        if self.busy:  # a stop is running in the background
+            self.notice = STOP_BUSY_NOTICE
+            return None
         if self.modal is not None:  # any key closes it; only y starts, and only the entry it was opened for
             modal, self.modal = self.modal, None
             return PowerOn(modal.entry, modal.attach) if key == "y" else None

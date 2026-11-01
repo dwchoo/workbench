@@ -2,13 +2,14 @@
 
 ``run_hub_list`` returns an exit code: 0 on ``q``, 1 when the Hub is not available or the app is
 terminated, 2 without a TTY. The list lives in curses; every action (``Attach`` → ``run_product``,
-``PowerOn`` → ``projects.power_on``, ``PowerOff`` → ``projects.power_off``) runs with curses ended
-(plain terminal) and the list is entered again afterwards with the result as its notice.
+``PowerOn`` → ``projects.power_on``) runs with curses ended (plain terminal). ``x``/``X`` do not:
+they run as a :class:`StopJob` while the list stays up, with the question and result as a popup. After a plain-terminal action the list is entered again with
+the result as its notice.
 """
 from __future__ import annotations
 
 import curses
-import json
+import io
 import os
 from pathlib import Path
 import queue
@@ -24,7 +25,8 @@ from workbench.hub.client import HubClient
 from workbench.hub.paths import hub_layout
 from workbench.hub.process import HubNotRunning, HubUnknown, HubUnresponsive
 from workbench.hub.status import POLL_INTERVAL, check_entry
-from workbench.ui.hub_list.model import Attach, HubListModel, PowerOff, PowerOffAll, PowerOn, Quit, Refresh
+from workbench.ui.hub_list.model import (Attach, HubListModel, PowerOff, PowerOffAll, PowerOn, Quit, Refresh,
+                                         StopAnswer)
 from workbench.ui.product.input import JAMO_KEYS
 from workbench.ui.hub_list.view import draw
 
@@ -108,6 +110,39 @@ class HubPoller(threading.Thread):
             self._wake.wait(self.interval)
 
 
+class StopJob(threading.Thread):
+    """``x``/``X`` inside the TUI: ``projects.power_off_all`` (the same request/confirm steps as
+    ``wb shutdown``) on a worker thread. Its single question is not asked on the terminal: it becomes
+    an ``("ask", pending)`` event for the screen, which shows the dialog and calls :meth:`answer`.
+    Events: ``("ask", pending)``, ``("done", items)``, ``("error", reason)``."""
+
+    def __init__(self, entries: list, held: tuple, everything: bool, run: Callable | None = None):
+        super().__init__(daemon=True, name="hub-list-stop")
+        self.everything = everything
+        self.entries, self.held = list(entries), tuple(held)
+        self._run_all = run or projects.power_off_all
+        self.events: queue.Queue = queue.Queue()
+        self._answer = threading.Event()
+        self._yes = False
+
+    def answer(self, yes: bool) -> None:
+        self._yes = yes
+        self._answer.set()
+
+    def _ask(self, pending: list) -> bool:
+        self.events.put(("ask", pending))
+        self._answer.wait()
+        return self._yes
+
+    def run(self) -> None:
+        try:
+            items = self._run_all(self.entries, self._ask, out=io.StringIO())
+        except Exception as exc:
+            self.events.put(("error", type(exc).__name__))
+            return
+        self.events.put(("done", [*items, *self.held]))
+
+
 def fetch_hub_status() -> tuple:
     """One Hub ``status`` (the request ``wb hub status`` makes): ``("hub", reply, "")`` or
     ``("hub", None, reason)`` when it cannot be read; unknown is never turned into a state."""
@@ -159,8 +194,28 @@ def key_name(key: object) -> str:
     return key if isinstance(key, str) else ""  # KEY_RESIZE and the other special keys are "" = no key
 
 
+def _pump_stop(job: StopJob | None, model: HubListModel, poller: HubPoller) -> StopJob | None:
+    """Move the stop job's events into the model; the finished job is dropped and the list refreshed."""
+    while job is not None:
+        try:
+            event = job.events.get_nowait()
+        except queue.Empty:
+            return job
+        if event[0] == "ask":
+            model.open_stop_dialog(event[1], job.held, everything=job.everything)
+        else:
+            if event[0] == "done":
+                model.finish_stop(event[1], job.everything)
+            else:
+                model.stop_failed(event[1])
+            poller.refresh(fresh=True)
+            return None
+    return None
+
+
 def _screen(stdscr: "curses.window", model: HubListModel, poller: HubPoller):
-    """The list until the model asks for an action; ``Refresh`` is served here and the loop goes on."""
+    """The list until the model asks for an action; ``Refresh`` and the stop actions (a
+    :class:`StopJob` with its dialog) are served here and the loop goes on."""
     try:
         curses.curs_set(0)
     except curses.error:
@@ -169,7 +224,9 @@ def _screen(stdscr: "curses.window", model: HubListModel, poller: HubPoller):
     stdscr.keypad(True)
     stdscr.timeout(100)
     quick_errors = 0
+    job: StopJob | None = None
     while True:
+        job = _pump_stop(job, model, poller)
         for event in poller.drain():
             if event[0] == "hub":
                 model.set_hub_status(event[1]) if event[1] is not None else model.set_hub_unknown(event[2])
@@ -195,6 +252,17 @@ def _screen(stdscr: "curses.window", model: HubListModel, poller: HubPoller):
         if not name:
             continue  # a resize or another key the list has no use for must not cancel a question
         action = model.press(name)
+        if isinstance(action, (PowerOff, PowerOffAll)):
+            everything = isinstance(action, PowerOffAll)
+            job = StopJob(action.entries if everything else [action.entry], action.held if everything else (),
+                          everything)
+            model.begin_stop()
+            job.start()
+            continue
+        if isinstance(action, StopAnswer):
+            if job is not None:
+                job.answer(action.yes)
+            continue
         if isinstance(action, Refresh):
             poller.refresh(fresh=True)
             continue
@@ -220,35 +288,6 @@ def _wait_enter(prompt: str = BACK_PROMPT) -> None:
         input(prompt)
     except (EOFError, KeyboardInterrupt):
         print()
-
-
-def _ask_stop(active: list) -> bool:
-    _flush_input()
-    print("active work:" if active else "no active work reported")
-    for item in active:
-        print(f"  - {json.dumps(item, ensure_ascii=False, sort_keys=True)}")
-    try:
-        return input("이 프로젝트의 backend, 두 OMP session과 host shell을 끌까요? [y/N] ").strip().lower() == "y"
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return False
-
-
-def _ask_stop_all(pending: list) -> bool:
-    """The one question of ``X``: every running project with its work, then a single ``[y/N]``."""
-    _flush_input()
-    print(f"켜진 WB 프로젝트 {len(pending)}개를 모두 끕니다:")
-    for entry, active in pending:
-        print(f'  "{entry.name}" ({entry.root})')
-        print("    active work:" if active else "    no active work reported")
-        for item in active:
-            print(f"      - {json.dumps(item, ensure_ascii=False, sort_keys=True)}")
-    try:
-        return input(f"위 {len(pending)}개 프로젝트의 backend, 두 OMP session과 host shell을 모두 끌까요? [y/N] "
-                     ).strip().lower() == "y"
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return False
 
 
 def _first_line(text: str) -> str:
@@ -306,60 +345,13 @@ def _power_on(action: PowerOn, model: HubListModel) -> int | None:
     return None
 
 
-def _power_off(action: PowerOff, model: HubListModel) -> None:
-    entry = action.entry
-    name = f'"{entry.name}"'
-    try:
-        outcome = projects.power_off(entry, _ask_stop, out=sys.stdout)
-    except KeyboardInterrupt:
-        print()
-        model.notice = f"{name} 끄기를 중단했습니다"
-        return
-    if outcome.ok:
-        model.notice = f"{name}을(를) 껐습니다"
-    elif outcome.reason == projects.DECLINED:
-        model.notice = f"{name}: 취소했습니다(아무것도 끄지 않았습니다)"
-    else:
-        print(f"{name}을(를) 끄지 못했습니다: {outcome.reason}: {outcome.detail}")
-        _wait_enter()
-        model.notice = f"{name}을(를) 끄지 못했습니다({outcome.reason})"
-
-
-def _power_off_all(action: PowerOffAll, model: HubListModel) -> None:
-    """``X``: ``projects.power_off_all`` (the per-project ``x`` steps for every running project, one
-    question), then the result lines; the poller refreshes the list when the action ends."""
-    try:
-        items = projects.power_off_all(list(action.entries), _ask_stop_all, out=sys.stdout)
-    except KeyboardInterrupt:
-        print()
-        model.notice = "전체 끄기를 중단했습니다(이미 시작된 종료는 계속될 수 있습니다)"
-        return
-    if items and all(item.status == projects.DECLINED for item in items):
-        model.notice = "전체 끄기를 취소했습니다(아무것도 끄지 않았습니다)"
-        return
-    items = [*items, *action.held]
-    for item in items:
-        print(projects.stop_item_line(item))
-    stopped = sum(item.status == projects.STOPPED for item in items)
-    failed = sum(item.failed for item in items)
-    _wait_enter()
-    if failed:
-        model.notice = f"{stopped}개를 껐고 {failed}개를 끄지 못했습니다(상태 불명 포함)"
-    else:
-        model.notice = f"{stopped}개 프로젝트를 껐습니다"
-
-
 def execute(action: object, model: HubListModel) -> int | None:
     """Run one action with curses ended; an exit code ends the app, None returns to the list."""
     if isinstance(action, Attach):
         return _attach(action.entry, model)
     if isinstance(action, PowerOn):
         return _power_on(action, model)
-    if isinstance(action, PowerOff):
-        _power_off(action, model)
-    if isinstance(action, PowerOffAll):
-        _power_off_all(action, model)
-    return None
+    return None  # PowerOff/PowerOffAll never get here: ``_screen`` runs them as a :class:`StopJob` in the TUI
 
 
 def _hub_unavailable() -> int | None:

@@ -100,8 +100,11 @@ def screen_lines(model: HubListModel, rows: int, cols: int, now: float) -> list[
             selected = index == model.selected
             top.append(Line(_fit((MARK if selected else "  ") + bodies[index], limit),
                             "selected" if selected else "row"))
-    if model.modal is not None:
-        status = Line(_fit(model.modal.text, limit), "modal")
+    popup = model.dialog_lines
+    if popup:  # the stop question/result replaces the table area; the prompt below always shows the keys
+        top = top[:1] + [Line(_fit(text, limit), "dialog") for text in popup[:max(0, rows - 3)]]
+    if model.prompt:
+        status = Line(_fit(model.prompt, limit), "modal")
     else:
         status = Line(_fit(model.notice, limit), "notice")
     top = top[:max(0, rows - 2)]
@@ -110,7 +113,7 @@ def screen_lines(model: HubListModel, rows: int, cols: int, now: float) -> list[
 
 
 _ATTRIBUTES = {"title": curses.A_BOLD, "banner": curses.A_BOLD | curses.A_BLINK, "header": curses.A_UNDERLINE,
-               "hub": curses.A_DIM, "selected": curses.A_REVERSE, "modal": curses.A_BOLD | curses.A_REVERSE, "notice": curses.A_BOLD,
+               "hub": curses.A_DIM, "selected": curses.A_REVERSE, "modal": curses.A_BOLD | curses.A_REVERSE, "dialog": curses.A_BOLD, "notice": curses.A_BOLD,
                "footer": curses.A_DIM}
 
 

@@ -257,12 +257,9 @@ class PowerOnOutput(unittest.TestCase):
 
 
 class StaleInput(unittest.TestCase):
-    def test_typeahead_is_flushed_before_the_stop_prompt_and_the_enter_wait(self):
+    def test_typeahead_is_flushed_before_the_enter_wait(self):
         with mock.patch.object(app.termios, "tcflush") as flush, \
                 mock.patch("builtins.input", return_value="n"), contextlib.redirect_stdout(io.StringIO()):
-            self.assertFalse(app._ask_stop([]))
-            flush.assert_called_with(0, termios.TCIFLUSH)
-            flush.reset_mock()
             app._wait_enter()
             flush.assert_called_with(0, termios.TCIFLUSH)
 

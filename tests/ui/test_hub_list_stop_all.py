@@ -2,12 +2,13 @@
 
 The model is pure (rows in, action out). The app side runs ``projects.power_off_all`` for real with
 ``power_off_request``/``power_off_confirm`` replaced by a fake backend table, ``input`` and the terminal
-by fakes: the question text, how many times it is asked, which projects are confirmed, and the notice.
+by fakes; the question is the TUI popup (2026-11-01: no more plain-terminal [y/N]).
 """
 from __future__ import annotations
 
-import contextlib
-import io
+import curses
+import threading
+import time
 from pathlib import Path
 import sys
 import unittest
@@ -17,10 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from workbench.hub import projects  # noqa: E402
 from workbench.ui.hub_list import app  # noqa: E402
-from workbench.ui.hub_list.model import HubListModel, PowerOffAll  # noqa: E402
+from workbench.ui.hub_list.model import HubListModel, PowerOffAll, Quit  # noqa: E402
 from workbench.ui.hub_list.view import FOOTER  # noqa: E402
 
-from test_hub_list_model import loaded, row  # noqa: E402
+from test_hub_list_model import loaded, row
+from test_hub_list_app import FakePoller  # noqa: E402
 
 
 class XKeyInTheModel(unittest.TestCase):
@@ -79,54 +81,127 @@ class FakeBackends:
             False, projects.UNVERIFIED, "host_shell survived")
 
 
-class XKeyInTheApp(unittest.TestCase):
+class XKeyInTheTui(unittest.TestCase):
+    """x/X run ``projects.power_off_all`` on a worker; its one question is the model's popup (no terminal
+    prompt, no curses exit) and the result comes back as notice/popup. Driven through ``app._screen``."""
     TABLE = {"alpha": ([{"kind": "task_run", "task_id": "T-alpha"}], True), "beta": ([], True),
              "bad": ([], False)}
 
-    def run_action(self, answer, names=("alpha", "beta"), table=None):
+    def run_keys(self, key, answers, names=("alpha", "beta"), table=None):
+        """Press ``key`` then each of ``answers`` once the popup is up; returns the model, the rendered
+        screens seen, the backends and the actions ``_screen`` returned."""
         backends = FakeBackends(table or self.TABLE)
         model = HubListModel()
         model.set_rows([row(name, "on") for name in names])
-        action = model.press("X")
-        screen = io.StringIO()
-        with contextlib.redirect_stdout(screen), mock.patch("builtins.input", return_value=answer) as asked, \
-                mock.patch.object(projects, "power_off_request", side_effect=backends.request), \
+        seen, queue_ = [], list(answers)
+
+        class Screen:
+            keys = [key]
+
+            def getmaxyx(self): return 24, 100
+            def erase(self): pass
+            def addnstr(self, y, x, text, n, attr=0): seen.append(text)
+            def refresh(self): pass
+            def keypad(self, flag): pass
+            def timeout(self, ms): pass
+
+            def get_wch(self):
+                if self.keys:
+                    return self.keys.pop(0)
+                if model.stop_dialog is not None and queue_:
+                    return queue_.pop(0)
+                if not queue_ and model.busy == "" and model.stop_dialog is None and not self.pending():
+                    return "q"
+                time.sleep(0.01)
+                raise curses.error("no input")
+
+            def pending(self):
+                return threading.active_count() > 1 + 0 and any(t.name == "hub-list-stop" for t in threading.enumerate())
+
+        with mock.patch.object(projects, "power_off_request", side_effect=backends.request), \
                 mock.patch.object(projects, "power_off_confirm", side_effect=backends.confirm), \
-                mock.patch.object(app, "_wait_enter") as waited, mock.patch.object(app.termios, "tcflush"):
-            app.execute(action, model)
-        return model, screen.getvalue(), backends, asked, waited
+                mock.patch("builtins.input", side_effect=AssertionError("terminal prompt")) as asked:
+            action = app._screen(Screen(), model, FakePoller())
+        return model, seen, backends, action, asked
 
-    def test_y_asks_once_listing_every_project_and_its_work_then_stops_them_all(self):
-        model, screen, backends, asked, waited = self.run_action("y")
-        self.assertEqual(asked.call_count, 1)
-        self.assertIn("[y/N]", asked.call_args.args[0])
-        for text in ('"alpha"', '"beta"', "T-alpha"):
-            self.assertIn(text, screen)
+    def test_X_shows_every_project_in_a_popup_and_y_stops_them_all_without_leaving_the_tui(self):
+        model, seen, backends, action, asked = self.run_keys("X", ["y"])
+        text = "\n".join(seen)
+        for expected in ('"alpha"  /work/alpha', '"beta"  /work/beta', "T-alpha", "켜진 WB 프로젝트 2개를 모두 끕니다",
+                         "y/Enter 끄기  n/Esc 취소"):
+            self.assertIn(expected, text)
         self.assertEqual([name for name, _ in backends.confirmed], ["alpha", "beta"])
-        self.assertIn('"alpha": 껐습니다', screen)
-        self.assertIn('"beta": 껐습니다', screen)
-        self.assertEqual(model.notice, "2개 프로젝트를 껐습니다")
-        waited.assert_called_once()  # the result lines are read before the list redraws
+        self.assertIn("중지 중…", text)
+        self.assertIsInstance(action, Quit)  # only the final q left the loop; the stop did not
+        self.assertEqual(model.notice, "")  # cleared by that q press
+        self.assertEqual(asked.call_count, 0)
 
-    def test_n_stops_nothing(self):
-        model, screen, backends, asked, _ = self.run_action("n")
-        self.assertEqual(asked.call_count, 1)
-        self.assertEqual(backends.confirmed, [])
-        self.assertIn("취소", model.notice)
-
-    def test_any_other_answer_than_y_stops_nothing(self):
-        for answer in ("", "yes", "no", "x"):
-            with self.subTest(answer=answer):
-                *_, backends, _, _ = self.run_action(answer)
+    def test_Enter_also_confirms_and_n_or_Esc_cancel(self):
+        *_, backends, _, _ = self.run_keys("X", ["\n"])
+        self.assertEqual(len(backends.confirmed), 2)
+        for cancel in ("n", "\x1b"):
+            with self.subTest(cancel=cancel):
+                *_, backends, _, _ = self.run_keys("X", [cancel])
                 self.assertEqual(backends.confirmed, [])
 
-    def test_a_failure_is_shown_the_others_still_stop_and_the_list_waits_for_enter(self):
-        model, screen, backends, _, waited = self.run_action("y", names=("alpha", "bad", "beta"))
+    def test_x_asks_about_the_selected_project_only(self):
+        model, seen, backends, *_ = self.run_keys("x", ["y"])
+        self.assertIn("이 프로젝트를 끕니다:", "\n".join(seen))
+        self.assertEqual([name for name, _ in backends.confirmed], ["alpha"])
+
+    def test_other_keys_leave_the_question_open(self):
+        model, seen, backends, *_ = self.run_keys("X", ["j", "r", "q", "y"])
+        self.assertEqual(len(backends.confirmed), 2)
+
+    def test_a_failure_is_listed_in_a_result_popup(self):
+        model, seen, backends, *_ = self.run_keys("X", ["y"], names=("alpha", "bad", "beta"))
+        text = "\n".join(seen)
         self.assertEqual([name for name, _ in backends.confirmed], ["alpha", "bad", "beta"])
-        self.assertIn('"bad": 끄지 못했습니다 (unverified: host_shell survived)', screen)
-        waited.assert_called_once()  # the results are read before the list redraws
-        self.assertIn("1개를 끄지 못했습니다", model.notice)
-        self.assertIn("2개", model.notice)
+        self.assertIn('"bad": 끄지 못했습니다 (unverified: host_shell survived)', text)
+        self.assertIn("아무 키나 누르면 닫습니다", text)
+
+
+class StopStateInTheModel(unittest.TestCase):
+    def test_finish_with_a_single_stopped_project_is_a_notice_only(self):
+        model = loaded(row("a"))
+        item = projects.StopItem(model.press("x").entry, projects.STOPPED)
+        model.finish_stop([item], everything=False)
+        self.assertEqual(model.notice, '"a"을(를) 껐습니다')
+        self.assertEqual(model.result, ())
+
+    def test_finish_with_everything_declined_is_a_cancel_notice(self):
+        model = loaded(row("a"), row("b"))
+        items = [projects.StopItem(e, projects.DECLINED) for e in model.press("X").entries]
+        model.finish_stop(items, everything=True)
+        self.assertIn("취소", model.notice)
+        self.assertEqual(model.result, ())
+
+    def test_a_failure_counts_in_the_notice_and_opens_the_result(self):
+        model = loaded(row("a"), row("b"))
+        a, b = model.press("X").entries
+        model.finish_stop([projects.StopItem(a, projects.STOPPED), projects.StopItem(b, projects.FAILED, "x", "y")],
+                          everything=True)
+        self.assertIn("1개를 껐고 1개를 끄지 못했습니다", model.notice)
+        self.assertEqual(len(model.result), 2)
+        self.assertIsNone(model.press("j"))  # any key closes the result
+        self.assertEqual(model.result, ())
+
+    def test_keys_are_ignored_while_the_stop_runs(self):
+        model = loaded(row("a"), row("b"))
+        model.press("X")
+        model.begin_stop()
+        self.assertIsNone(model.press("q"))
+        self.assertIn("진행 중", model.notice)
+
+    def test_the_popup_fits_a_tiny_terminal_and_keeps_the_keys_visible(self):
+        from workbench.ui.hub_list.view import screen_lines
+        model = loaded(row("a"), row("b"))
+        model.open_stop_dialog([(e, [{"k": i} for i in range(30)]) for e in model.press("X").entries], (), True)
+        for rows, cols in ((24, 100), (6, 30), (3, 20)):
+            lines = screen_lines(model, rows, cols, 0.0)
+            self.assertLessEqual(len(lines), rows)
+            if rows >= 4:
+                self.assertIn("y/Enter 끄기", lines[-2].text[:cols])
 
 
 if __name__ == "__main__":

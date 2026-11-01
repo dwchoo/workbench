@@ -18,6 +18,7 @@ TTY mode: prints ``fake-board-agent ready`` and echoes input lines as ``agent> <
 with that status; ``session`` writes a session file under the agent dir (as a model turn would); ``bg`` starts a
 background child in the same session that ignores SIGHUP/SIGTERM (its pid goes to the record as ``bg``);
 ``flood <n>`` writes ``n`` bytes of output. ``$FAKE_BOARD_RPC_SLEEP`` delays the RPC answers (seconds).
+``$FAKE_BOARD_EXIT_DELAY`` (seconds): the TTY mode takes that long to end on SIGHUP or SIGTERM (a slow shutdown).
 """
 import fnmatch
 import json
@@ -162,5 +163,15 @@ def tty():
 if "--mode" in argv and argv[argv.index("--mode") + 1] == "rpc":
     rpc()
 else:
-    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    exit_delay = float(os.environ.get("FAKE_BOARD_EXIT_DELAY") or 0)
+    if exit_delay > 0:
+        def slow_end(signum, frame):
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            time.sleep(exit_delay)
+            os._exit(128 + signum)
+        signal.signal(signal.SIGHUP, slow_end)
+        signal.signal(signal.SIGTERM, slow_end)
+    else:
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
     tty()

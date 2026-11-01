@@ -256,6 +256,7 @@ Terminal view(JSON, session API·WebSocket·hub_v1 status가 같은 모양을 �
 - 출처 이름(WBX-D48): Board agent principal이 요청을 내면 `origin_name`에 그 순간 registry의 이름을 저장한다(`requests.origin_name` column은 이미 있다, schema 변경 없음). `origin_json`의 `label`은 `origin_name`이 있으면 `Board agent · <이름>`, 없으면(이전 요청) `Board agent`. 댓글·편집의 작성자 표시(`author_name` column이 이미 있음)도 같은 규칙을 쓴다(기술 보완). Agent를 삭제해도 저장된 이름은 남는다.
 - 삭제: `busy`로 표시 → 살아 있으면 중지(SIGHUP → SIGTERM → 5 s → SIGKILL, 현행 `terminate`) → system 행 삭제 → home 삭제 → registry에서 제거 → 감사. Home 삭제는 디렉터리 fd 기준으로 내려가며 symlink를 따라가지 않는다(`agent.db` symlink는 link만 지우고 대상은 건드리지 않는다). Home의 실제 경로가 `<hub state>` 밖이거나 소유 uid가 다르면 지우지 않고 `delete_failed`. 일부만 지워졌으면 registry 항목은 남기고 `state=failed, detail=delete_failed`(경로·고치는 방법은 `message`), 다시 삭제할 수 있다.
 - 이행된 `agent-1`을 삭제하면 `board-agent/`가 지워지고, 그 뒤 만드는 agent는 `board-agents/<id>/`를 쓴다.
+- [orchestrator 결정 2026-11-01] 중지·삭제의 답(사용자 보고 "agent는 ×나 삭제를 눌러도 바로 없어지지 않을 때가 있다"): `POST …/stop`·`…/delete`는 terminal을 `busy`로 표시한 뒤 `ACCEPT_WAIT` = 0.5 s 안에 끝나면 지금처럼 200(stop은 `{ok, terminal}`, delete는 `{ok}`)이나 거절 code로 답한다. 그 안에 끝나지 않으면(OMP가 늦게 끝남, 삭제가 격리 확인 thread를 기다림) 202 `{ok:true, terminal}`(`busy:true`인 그 순간의 view)로 답하고 같은 작업이 Hub 안에서 이어진다(위 순서와 WBX-D1 보장 그대로: symlink를 따라가지 않음, home 삭제 전에 확인 thread를 기다림, process가 끝나면 key 삭제). 끝난 결과(`stopped`, `gone`, 또는 `failed`/`delete_failed`와 `message`)는 WebSocket `state`·`gone`과 `GET /api/board`로 알린다. 그동안 같은 terminal의 다른 동작은 409 `terminal_busy`. 화면은 확인 dialog의 "예" 직후부터 그 widget의 상태 줄·덮개와 panel 행에 "중지 중…"/"삭제 중…"(재시작 "재시작 중…", 닫기 "닫는 중…")을 보이고 버튼을 막는다. 거절은 Hub 문구로 알리고, 202 뒤 실패로 끝난 삭제도 알린다. 다른 화면의 동작으로 `busy`인 terminal은 "<상태> · 처리 중…".
 
 #### Shell(WBX-D45·D56)
 
@@ -274,10 +275,10 @@ Terminal view(JSON, session API·WebSocket·hub_v1 status가 같은 모양을 �
 | `POST /api/board/agents` | `{}` | 기본 이름으로 만들고 시작 | 201 `{ok, terminal}` |
 | `POST /api/board/shells` | `{}` | 기본 이름으로 만들고 시작 | 201 `{ok, terminal}` |
 | `POST /api/board/terminals/{id}/start` | `{}` | agent: `not_started`·`stopped`·`exited`·`failed`·`isolation_failed`에서 시작. shell: `exited`·`failed`에서 시작 | 200 `{ok, terminal}` |
-| `POST /api/board/terminals/{id}/stop` | `{confirm:true}` | agent 중지, 메모리 유지 → `stopped` | 200 |
+| `POST /api/board/terminals/{id}/stop` | `{confirm:true}` | agent 중지, 메모리 유지 → `stopped` | 200 (0.5 s 안에 끝나지 않으면 202 `{ok, terminal}`, 위 2026-11-01 결정) |
 | `POST /api/board/terminals/{id}/restart` | `{confirm:true}` | 둘 다: 끝내고 다시 시작(agent는 `--continue`) | 200 |
 | `POST /api/board/terminals/{id}/close` | `{confirm:true}` | shell: 종료하고 제거 | 200 `{ok}` |
-| `POST /api/board/terminals/{id}/delete` | `{confirm:true}` | agent: 중지하고 메모리(home) 삭제, 제거 | 200 `{ok}` |
+| `POST /api/board/terminals/{id}/delete` | `{confirm:true}` | agent: 중지하고 메모리(home) 삭제, 제거 | 200 `{ok}` (0.5 s 안에 끝나지 않으면 202 `{ok, terminal}`) |
 | `POST /api/board/terminals/{id}/rename` | `{name}` | 이름 바꾸기 | 200 `{ok, terminal}` |
 | `POST /api/board/options` | `{agent_limit?, shell_limit?}` | 한도 저장 | 200 `{ok, options}` |
 
@@ -344,6 +345,7 @@ Actor는 `owner`(Hub 동작은 `hub`), client 주소를 남긴다. `terminal_tak
 - 구성: `/board` = `<aside class="board-panel">`(접힘) + `<section class="board-workspace">`(격자). 기존 tab·restart 확인 page는 없어진다. 서버 HTML은 panel·workspace의 빈 틀만 주고(inline script 없음), 화면은 첫 `GET /api/board`로 목록을 받는다. JS가 없으면 "이 화면은 JavaScript가 필요합니다"를 보인다.
 - 격자(기술 보완, D2가 조정할 수 있고 조정값을 출력에 적는다): 12열, 행 높이 2.5rem, 간격 0.5rem. Widget 최소 3열 × 6행. 위치 `{x, y, w, h}`는 칸 단위 정수. 끌기는 제목 막대의 pointer event(`setPointerCapture`), 크기는 오른쪽 아래 모서리 손잡이. 끄는 동안 놓일 칸을 미리 보이고, 겹치면 미리 보기를 "놓을 수 없음"으로 보인다. 놓을 때 겹치면 마지막 유효 자리로 돌아간다(WBX-D57). 위치는 CSSOM(`element.style.setProperty`)으로 쓴다(CSP 변경 없음).
 - Widget: 제목 막대(상태 점, 이름, "다른 화면 N개 연결됨"(N ≥ 1일 때, N = `clients − 1`), 숨기기, 닫기 ×), 본문 xterm. 멈춘 agent는 본문 위에 "중지됨 — 시작" 버튼, `exited`·`failed`는 상태 문구와 "재시작".
+- [orchestrator 결정 2026-11-01, WBX-D56 (2) 명확화] Board agent widget의 ×: `running`·`starting`이면 지금처럼 확인 dialog 뒤 중지, 그 밖(`not_started`·`stopped`·`exited`·`failed`·`isolation_failed`)이면 확인 없이 이 브라우저에서만 감춘다(숨기기와 같음: 요청 없음, process·메모리·registry 항목 그대로, panel 행은 "보이기"). 이전에는 멈춘 agent의 ×가 400 `bad_state`로 끝나 widget이 남았다. Shell의 ×는 상태와 관계없이 닫기다. 보이기/숨기기는 process를 시작하거나 멈추지 않는다는 규칙과 같다.
 - Focus(WBX-D53): widget에서 `pointerdown` → 그 widget에 focus class(강조 테두리, token `--focus`)와 `term.focus()`. 다른 widget의 class는 지운다. 단축키 없음.
 - Panel(WBX-D49): agent 행(상태 점, 이름, 보이기/숨기기, 시작/중지, 이름 바꾸기(제자리 입력, Enter 저장·Esc 취소), 삭제), shell 행(이름, 이름 바꾸기, 보이기/숨기기, 닫기), "새 Board agent"·"새 shell"(한도에 닿으면 비활성과 "한도 N개" 문구), 배치 초기화(이 브라우저만), 한도 설정(숫자 입력 2개 + 저장, 서버 오류 문구 표시). 확인이 필요한 동작은 `<dialog>`로 묻는다: 중지 "<이름>을 중지합니다. 메모리는 남습니다", 삭제 "<이름>의 세션과 메모리를 지웁니다. 되돌릴 수 없습니다", 닫기(shell) "<이름>을 닫습니다. 실행 중인 명령이 끝납니다", 재시작.
 - 목록 갱신: `GET /api/board`를 5 s마다와 자기 동작 뒤에 부른다. `pagehide`에서 fetch abort·timer 정지, `pageshow`(persisted)에서 다시(WBX-D34 규칙). 401이면 `/login`.

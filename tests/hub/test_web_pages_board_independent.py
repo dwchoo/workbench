@@ -1070,7 +1070,8 @@ class BoardWorkspaceChromeTests(unittest.TestCase):
             await page.wait_for(f"({dialog_text}) !== null")
             self.assertEqual(await page.eval(dialog_text), 'agent-1을 중지합니다. 메모리는 남습니다.')
             await page.eval("document.getElementById('board-confirm-ok').click()")
-            await page.wait_for(f"document.querySelector('.board-widget[data-terminal=\"{a1['id']}\"] .cover-text') && document.querySelector('.board-widget[data-terminal=\"{a1['id']}\"] .widget-cover').hidden === false", 10)
+            # (2026-11-01: the cover shows 중지 중… from the "yes" on; the stop has ended once it reads 중지됨 — 시작)
+            await page.wait_for(f"document.querySelector('.board-widget[data-terminal=\"{a1['id']}\"] .widget-cover').hidden === false && document.querySelector('.board-widget[data-terminal=\"{a1['id']}\"] .cover-text').textContent === '중지됨 — 시작'", 10)
             self.assertEqual(state(a1['id']), 'stopped')
             self.assertEqual((await self.snap(page))['widgets'][0]['cover'], '중지됨 — 시작')
             stops = [r for r in page.api_posts('/stop')]

@@ -3,7 +3,8 @@ recorder below on its PTY instead of OMP or the owner's shell, and an agent's is
 
 The recorder (raw mode) writes every byte it reads from its terminal to ``<base>/<terminal id>.stdin`` and echoes it as
 ``<bytes>``; ``SIZE`` answers ``size:<rows>,<cols>;`` (the PTY's window size as the program sees it) and
-``FLOOD<n>;`` writes ``n`` x 64 KiB. Its first output is ``ready:<terminal id>``.
+``FLOOD<n>;`` writes ``n`` x 64 KiB. Its first output is ``ready:<terminal id>``. With a third argument (seconds) it
+takes that long to end on SIGHUP or SIGTERM (a slow shutdown: the set's end reaches SIGKILL after its grace).
 """
 from __future__ import annotations
 
@@ -14,8 +15,16 @@ import sys
 import textwrap
 
 RECORDER = textwrap.dedent('''\
-    import os, sys, tty
+    import os, signal, sys, time, tty
     record = sys.argv[1]
+    if len(sys.argv) > 3:
+        def slow_end(signum, frame):
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            time.sleep(float(sys.argv[3]))
+            os._exit(128 + signum)
+        signal.signal(signal.SIGHUP, slow_end)
+        signal.signal(signal.SIGTERM, slow_end)
     try:
         tty.setraw(0)
     except Exception:
@@ -58,6 +67,7 @@ class RecorderLauncher:
     state_dir: Path = None
     shells: int = 0
     agent_starts: list = field(default_factory=list)
+    slow_end: float = 0.0  # agents: seconds to end on SIGHUP/SIGTERM (0: at once)
 
     def __post_init__(self):
         self.base = Path(self.base)
@@ -79,7 +89,10 @@ class RecorderLauncher:
 
     async def prepare_agent(self, spec):
         self.agent_starts.append(spec.id)
-        return self.started(spec.id)
+        started = self.started(spec.id)
+        if self.slow_end:
+            started.argv.append(str(self.slow_end))
+        return started
 
     async def check_agent(self, started, cancel=None):
         return None

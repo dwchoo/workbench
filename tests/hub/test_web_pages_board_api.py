@@ -7,7 +7,9 @@ API key never reaches it), ``Cache-Control: no-store`` and the removed routes.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -199,6 +201,79 @@ class ActionTests(BoardApiCase):
         await self.refused(await self.call('POST', base + '/rename', {'name': 'x', 'more': 1}), 'bad_input')
         await self.refused(await self.call('POST', '/api/board/agents', raw='{}',
                                            headers={'Content-Type': 'text/plain'}), 'bad_input')
+
+
+class SlowEndTests(BoardApiCase):
+    """2026-11-01 user report (Board agent x / 삭제 did not take effect at once): the session API answers a stop or a
+    delete as soon as the set has taken it (``busy``), not after the agent's process has ended. The recorder here takes
+    30 s to end on SIGHUP/SIGTERM, so the set's end reaches SIGKILL only after HUP 0.5 s + grace 3 s."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.board.stop()
+        self.launcher = RecorderLauncher(Path(self.temp.name) / 'slow', slow_end=30.0)
+        self.board = self.board_ref[0] = BoardSet(self.launcher, grace=3.0)
+
+    async def running_agent(self) -> dict:
+        agent = await self.first_agent()
+        started = await self.call('POST', f"/api/board/terminals/{agent['id']}/start", {})
+        self.assertEqual(started.status, 200, started.body_text)
+        await self.board.settled()
+        self.assertEqual(self.board.view(agent['id'])['state'], 'running')
+        deadline = time.monotonic() + 10
+        while b'ready:' not in self.board.replay(agent['id']) and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)  # its signal handlers are set before it prints ready
+        self.assertIn(b'ready:', self.board.replay(agent['id']))
+        return self.board.view(agent['id'])
+
+    async def timed(self, path: str, body: dict):
+        began = time.monotonic()
+        response = await self.call('POST', path, body)
+        return response, time.monotonic() - began
+
+    async def test_a_slow_stop_is_answered_202_busy_at_once_and_ends_stopped_in_the_background(self):
+        agent = await self.running_agent()
+        base = f"/api/board/terminals/{agent['id']}"
+        response, elapsed = await self.timed(base + '/stop', {'confirm': True})
+        self.assertEqual(response.status, 202, response.body_text)
+        self.assertLess(elapsed, 2.0, 'answered before the 3.5 s end')
+        self.assertIs(response.json_body['ok'], True)
+        self.assertEqual((response.json_body['terminal']['id'], response.json_body['terminal']['busy']),
+                         (agent['id'], True))
+        await self.refused(await self.call('POST', base + '/delete', {'confirm': True}), 'terminal_busy')
+        listed = (await self.call('GET', '/api/board')).json_body['terminals'][0]
+        self.assertTrue(listed['busy'], 'the list shows the stop in progress')
+        await self.board.settled()
+        view = self.board.view(agent['id'])
+        self.assertEqual((view['state'], view['busy']), ('stopped', False))
+        self.assertIsNone(self.board.find(agent['id']).channel)
+
+    async def test_a_slow_delete_is_answered_202_busy_at_once_and_the_agent_is_gone_afterwards(self):
+        agent = await self.running_agent()
+        response, elapsed = await self.timed(f"/api/board/terminals/{agent['id']}/delete", {'confirm': True})
+        self.assertEqual(response.status, 202, response.body_text)
+        self.assertLess(elapsed, 2.0, 'answered before the 3.5 s end')
+        self.assertEqual((response.json_body['ok'], response.json_body['terminal']['busy']), (True, True))
+        self.assertEqual([view['id'] for view in self.board.views()], [agent['id']], 'listed until the end')
+        await self.board.settled()
+        self.assertEqual(self.board.views(), [])
+        self.assertEqual((await self.call('GET', '/api/board')).json_body['terminals'], [])
+
+    async def test_a_delete_refused_after_the_202_leaves_the_agent_failed_delete_failed_with_its_message(self):
+        agent = await self.running_agent()
+        home = Path(self.launcher.state_dir) / self.board.find(agent['id']).home
+        self.assertFalse(os.path.lexists(home))
+        target = Path(self.temp.name) / 'elsewhere'
+        target.mkdir()
+        os.symlink(target, home)  # never followed: the removal is refused
+        response, _ = await self.timed(f"/api/board/terminals/{agent['id']}/delete", {'confirm': True})
+        self.assertEqual(response.status, 202, response.body_text)
+        await self.board.settled()
+        view = (await self.call('GET', '/api/board')).json_body['terminals'][0]
+        self.assertEqual((view['id'], view['state'], view['detail'], view['busy']),
+                         (agent['id'], 'failed', 'delete_failed', False))
+        self.assertIn('not removed', view['message'])
+        self.assertTrue(target.is_dir())
 
 
 if __name__ == '__main__':

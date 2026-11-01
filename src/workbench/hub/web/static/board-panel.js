@@ -38,10 +38,21 @@ export function errorText(result) {
 const DOT = { running: "on", starting: "warn", failed: "error", isolation_failed: "error" };
 const RUNNING = new Set(["running", "starting"]);
 
-// One panel row. ctx: {narrow, widgets: {id: {visible}}, chosen}.
+// An action this page sent that has not ended (a stop of an agent slow to end, a delete waiting for its isolation
+// check): its text replaces the state at once, before the Hub's answer (2026-11-01 user report).
+export const PENDING_TEXT = { stop: "중지 중…", delete: "삭제 중…", restart: "재시작 중…", close: "닫는 중…" };
+const BUSY_TEXT = "처리 중…"; // busy without an action of this page (another screen's)
+
+// The state text of a row and of a widget's title bar; `pending` is this page's action in progress (or null).
+export function stateText(view, pending) {
+  if (pending && PENDING_TEXT[pending]) return PENDING_TEXT[pending];
+  return view.busy === true ? `${channelLabel(view)} · ${BUSY_TEXT}` : channelLabel(view);
+}
+
+// One panel row. ctx: {narrow, widgets: {id: {visible}}, chosen, pending: this page's action in progress or null}.
 export function rowModel(view, ctx) {
   const agent = view.kind === "agent";
-  const busy = view.busy === true;
+  const busy = view.busy === true || Boolean(ctx.pending);
   let toggle;
   if (ctx.narrow) {
     const chosen = ctx.chosen === view.id;
@@ -56,7 +67,7 @@ export function rowModel(view, ctx) {
     run = { action: running ? "stop" : "start", label: running ? "중지" : "시작", disabled: busy };
   }
   return {
-    id: view.id, kind: view.kind, name: view.name, dot: DOT[view.state] || "off", stateText: channelLabel(view), busy, toggle,
+    id: view.id, kind: view.kind, name: view.name, dot: DOT[view.state] || "off", stateText: stateText(view, ctx.pending), busy, toggle,
     run, canRename: !busy, canDelete: agent && !busy, canClose: !agent && !busy,
   };
 }
@@ -171,18 +182,46 @@ export function confirmText(action, name) {
 const ACTION_KIND = { stop: "agent", delete: "agent", close: "shell", start: null, restart: null };
 const ACTION_CALL = { start: "start", stop: "stop", restart: "restart", close: "close", delete: "remove" };
 
-// Run one terminal action. stop, delete, close and restart ask `confirm(text)` first and send nothing on "no".
-export async function terminalAction(api, action, view, { confirm }) {
+// Run one terminal action. stop, delete, close and restart ask `confirm(text)` first and send nothing on "no";
+// `onSend()` runs right before the request (the page shows the action in progress from then on).
+export async function terminalAction(api, action, view, { confirm, onSend = () => {} }) {
   const refused = (reason) => ({ ok: false, reason, detail: null, status: 0, json: null, unauthorized: false });
   if (!(action in ACTION_CALL) || (ACTION_KIND[action] !== null && ACTION_KIND[action] !== view.kind)) return refused("wrong_kind");
   if (view.busy === true) return refused("terminal_busy");
   const text = confirmText(action, view.name);
   if (text !== null && !(await confirm(text))) return { ok: false, cancelled: true, reason: "cancelled", status: 0, json: null };
+  onSend();
   return api[ACTION_CALL[action]](view.id);
 }
 
-// The widget's × : an agent is stopped, a shell is closed (WBX-D56 (2)).
-export const closeAction = (view) => (view.kind === "agent" ? "stop" : "close");
+// The page's action in progress after the Hub's answer: 202 (accepted, it goes on in the Hub) keeps it until the
+// terminal is listed not busy or is gone (settlePending); any other answer ends it (done, or refused: told).
+export function pendingAfterReply(entry, result) {
+  return result && result.ok === true && result.status === 202 ? { ...entry, accepted: true } : null;
+}
+
+// pending: Map id -> {action, accepted}. Returns {pending (a new Map), notices}: an accepted action ends once its
+// terminal is gone (a delete or close done) or listed not busy; a delete that ended with the terminal still listed
+// as failed is told with the Hub's sentence for its detail (delete_failed, registry_write_failed).
+export function settlePending(pending, terminals) {
+  const next = new Map();
+  const notices = [];
+  for (const [id, entry] of pending) {
+    const view = terminals.find((terminal) => terminal.id === id) || null;
+    if (!entry.accepted || (view !== null && view.busy === true)) {
+      next.set(id, entry);
+      continue;
+    }
+    if (view !== null && entry.action === "delete" && view.state === "failed") {
+      notices.push(`${view.name}: ${errorText({ reason: view.detail })}`);
+    }
+  }
+  return { pending: next, notices };
+}
+
+// The widget's × : a running or starting agent is stopped, a shell is closed (WBX-D56 (2)); an agent that is not
+// running (nothing to stop) is hidden in this browser only, like 숨기기 (orchestrator decision 2026-11-01).
+export const closeAction = (view) => (view.kind !== "agent" ? "close" : RUNNING.has(view.state) ? "stop" : "hide");
 
 // ---- widget texts ----------------------------------------------------------------------------------------------
 export function othersText(count) {
@@ -192,10 +231,12 @@ export function othersText(count) {
 const LOGIN_LABEL = "다시 로그인";
 const RECONNECT_LABEL = "다시 연결";
 
-// What covers the terminal body, if anything: {text, action, label}. `desc` is board-state describe(). A connection
-// problem comes first (the process state shown would be old); then a stopped, finished or failed terminal.
-export function overlayFor(view, desc) {
+// What covers the terminal body, if anything: {text, action, label}. `desc` is board-state describe(), `pending` this
+// page's action in progress (or null). A terminal that is gone comes first, then an action in progress, then a
+// connection problem (the process state shown would be old), then a stopped, finished or failed terminal.
+export function overlayFor(view, desc, pending = null) {
   if (desc.gone) return { text: GONE_TEXT, action: null, label: null };
+  if (pending && PENDING_TEXT[pending]) return { text: PENDING_TEXT[pending], action: null, label: null };
   if (desc.action === "login") return { text: desc.connection, action: "login", label: LOGIN_LABEL };
   if (desc.action === "reconnect") return { text: desc.connection, action: "reconnect", label: RECONNECT_LABEL };
   if (!view) return null;

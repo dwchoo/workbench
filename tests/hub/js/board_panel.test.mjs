@@ -364,3 +364,73 @@ test("the open sockets never exceed the wanted widgets: after the plan runs, att
 test("the list refresh runs every 5 s", () => {
   assert.equal(P.POLL_MS, 5000);
 });
+
+// ---- 2026-11-01 user report: a Board agent's stop/delete looked like nothing happened until its process had ended ----
+const PANEL_CTX = { narrow: false, widgets: { "a-0a1": { visible: true } }, chosen: null };
+
+test("an action in progress (sent, not ended) names itself in the row and disables the row's actions at once", () => {
+  for (const [pending, text] of [["stop", "중지 중…"], ["delete", "삭제 중…"], ["restart", "재시작 중…"], ["close", "닫는 중…"]]) {
+    const row = P.rowModel(view(), { ...PANEL_CTX, pending });
+    assert.deepEqual([row.stateText, row.busy, row.run.disabled, row.canRename, row.canDelete], [text, true, true, false, false], pending);
+  }
+  assert.equal(P.rowModel(view(), PANEL_CTX).stateText, "실행 중", "nothing in progress: the state");
+  assert.equal(P.rowModel(view({ busy: true }), PANEL_CTX).stateText, "실행 중 · 처리 중…", "busy from another screen");
+  assert.equal(P.stateText(view(), "stop"), "중지 중…");
+  assert.equal(P.stateText(view({ state: "stopped" }), null), "중지됨");
+});
+
+test("the widget cover of a stop or delete in progress hides the terminal with 중지 중… / 삭제 중… and offers nothing", () => {
+  assert.deepEqual(P.overlayFor(view(), connected(), "stop"), { text: "중지 중…", action: null, label: null });
+  assert.deepEqual(P.overlayFor(view(), connected(), "delete"), { text: "삭제 중…", action: null, label: null });
+  assert.deepEqual(P.overlayFor(view({ state: "exited" }), connected(), "restart"), { text: "재시작 중…", action: null, label: null });
+  assert.equal(P.overlayFor(view(), connected(), null), null);
+  assert.deepEqual(P.overlayFor(view(), connected({ gone: true }), "delete"), { text: GONE_TEXT, action: null, label: null },
+    "the terminal is gone: that comes first");
+});
+
+test("terminalAction calls onSend once the dialog says yes, before the request; never on no, a wrong kind or busy", async () => {
+  const order = [];
+  const { fetch, calls } = mockFetch({ body: { ok: true } });
+  const counting = (...args) => { order.push("fetch"); return fetch(...args); };
+  const api = P.createApi({ fetch: counting, csrf: "t" });
+  const onSend = () => order.push("send");
+  await P.terminalAction(api, "stop", view(), { confirm: async () => false, onSend });
+  await P.terminalAction(api, "close", view(), { confirm: async () => true, onSend });
+  await P.terminalAction(api, "stop", view({ busy: true }), { confirm: async () => true, onSend });
+  assert.deepEqual(order, [], "declined, wrong kind, busy: no onSend");
+  await P.terminalAction(api, "delete", view(), { confirm: async () => true, onSend });
+  assert.deepEqual(order, ["send", "fetch"]);
+  assert.equal(calls.length, 1);
+});
+
+test("pendingAfterReply: 202 (accepted, still running) keeps the action; any other answer ends it", () => {
+  const entry = { action: "stop", accepted: false };
+  assert.deepEqual(P.pendingAfterReply(entry, { ok: true, status: 202 }), { action: "stop", accepted: true });
+  assert.equal(P.pendingAfterReply(entry, { ok: true, status: 200 }), null);
+  assert.equal(P.pendingAfterReply(entry, { ok: false, status: 409, reason: "terminal_busy" }), null);
+  assert.equal(P.pendingAfterReply(entry, { ok: false, status: 0, reason: "network" }), null);
+});
+
+test("settlePending: an accepted action ends once its terminal is listed not busy or is gone; a delete that failed is told", () => {
+  const pending = new Map([
+    ["a-1", { action: "stop", accepted: true }], ["a-2", { action: "delete", accepted: true }],
+    ["a-3", { action: "stop", accepted: false }], ["a-4", { action: "delete", accepted: true }],
+    ["a-5", { action: "stop", accepted: true }],
+  ]);
+  const listed = [view({ id: "a-1", state: "stopped" }), view({ id: "a-3" }),
+    view({ id: "a-4", name: "agent-4", state: "failed", detail: "delete_failed", message: "Board agent home not removed: x" }),
+    view({ id: "a-5", busy: true })];
+  const { pending: next, notices } = P.settlePending(pending, listed);
+  assert.deepEqual([...next.keys()], ["a-3", "a-5"], "a-1 ended, a-2 gone, a-4 ended; a-3 not answered yet, a-5 still busy");
+  assert.deepEqual(notices, ["agent-4: Board agent의 home을 지우지 못했습니다. 목록에 남아 있으니 고친 뒤 다시 삭제하세요."]);
+  assert.equal(pending.size, 5, "the given map is not changed");
+});
+
+test("the widget's × on an agent that is not running hides it (this browser only); running or starting stops it", () => {
+  for (const state of ["not_started", "stopped", "exited", "failed", "isolation_failed"]) {
+    assert.equal(P.closeAction(view({ state })), "hide", state);
+  }
+  assert.equal(P.closeAction(view({ state: "running" })), "stop");
+  assert.equal(P.closeAction(view({ state: "starting" })), "stop");
+  assert.equal(P.closeAction(view({ kind: "shell", state: "exited" })), "close", "a shell's × always closes it");
+});

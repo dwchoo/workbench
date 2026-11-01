@@ -5,7 +5,7 @@
 // and widget texts in board-panel.js. Names and states reach the DOM through textContent only (AC-38). Widget
 // positions are written with CSSOM (style.setProperty): no inline <style>, no style attribute markup, no inline
 // script, no library, no external URL.
-import { initialState, step, describe, channelLabel, terminalKey, selectionText } from "./board-state.js";
+import { initialState, step, describe, terminalKey, selectionText } from "./board-state.js";
 import * as Layout from "./board-layout.js";
 import * as Panel from "./board-panel.js";
 import { installStyleNonce } from "./style-nonce.js";
@@ -66,6 +66,8 @@ function main() {
   workspace.append(floor);
   let pageGone = false; // between pagehide and pageshow: nothing is opened or refreshed
   let renaming = null; // {id, error, saving} while a panel row shows its rename input
+  let pending = new Map(); // terminal id -> {action, accepted}: this page's action in progress (board-panel.js)
+  const pendingOf = (id) => (pending.has(id) ? pending.get(id).action : null);
 
   // ---- notice, confirm, errors ------------------------------------------------------------------------------
   let noticeTimer = null;
@@ -100,7 +102,15 @@ function main() {
     const index = terminals.findIndex((terminal) => terminal.id === view.id);
     if (index < 0) return;
     terminals[index] = { ...terminals[index], ...view };
+    settleActions();
     renderAll();
+  }
+
+  // An accepted action ends once its terminal is listed not busy or is gone; a failed delete is told.
+  function settleActions() {
+    const settled = Panel.settlePending(pending, terminals);
+    pending = settled.pending;
+    for (const text of settled.notices) showNotice(text);
   }
 
   // Take a list reply: reconcile the layout (WBX-D57), choose the narrow terminal, then draw.
@@ -112,6 +122,7 @@ function main() {
       terminals = json.terminals || [];
     }
     options = json.options || options;
+    settleActions();
     widgets = Layout.reconcile(useStored ? widgets : null, terminals, created);
     chosen = Layout.pickNarrow(terminals, chosen);
     sync();
@@ -198,7 +209,11 @@ function main() {
     el.addEventListener("pointerdown", () => focusWidget(rec));
     el.addEventListener("focusin", () => markFocus(rec));
     hide.addEventListener("click", () => setVisible(rec.id, false));
-    close.addEventListener("click", () => runTerminal(Panel.closeAction(viewOf(rec.id) || view), rec.id));
+    close.addEventListener("click", () => {
+      const action = Panel.closeAction(viewOf(rec.id) || view);
+      if (action === "hide") setVisible(rec.id, false);
+      else runTerminal(action, rec.id);
+    });
     coverAction.addEventListener("click", () => onCover(rec));
     bar.addEventListener("pointerdown", (event) => beginGesture(rec, "move", event, bar));
     handle.addEventListener("pointerdown", (event) => beginGesture(rec, "resize", event, handle));
@@ -389,8 +404,8 @@ function main() {
     rec.dot.className = `dot ${DOT_CLASS[Panel.rowModel(view, { narrow, widgets, chosen }).dot]}`.trim();
     rec.others.textContent = Panel.othersText(desc.others);
     const connection = desc.connection && rec.state.phase !== "attached" ? ` · ${desc.connection}` : "";
-    rec.status.textContent = `${channelLabel(view)}${connection}`;
-    const cover = Panel.overlayFor(view, desc);
+    rec.status.textContent = `${Panel.stateText(view, pendingOf(rec.id))}${connection}`;
+    const cover = Panel.overlayFor(view, desc, pendingOf(rec.id));
     const key = cover ? `${cover.action}|${cover.text}|${cover.label}` : "";
     if (key !== rec.coverKey) {
       rec.coverKey = key;
@@ -402,8 +417,9 @@ function main() {
         rec.cover.dataset.action = cover.action || "";
       }
     }
-    rec.close.setAttribute("aria-label", view.kind === "agent" ? `${view.name} 중지` : `${view.name} 닫기`);
-    rec.close.disabled = view.busy === true;
+    const closeLabel = { stop: "중지", close: "닫기", hide: "숨기기" }[Panel.closeAction(view)];
+    rec.close.setAttribute("aria-label", `${view.name} ${closeLabel}`);
+    rec.close.disabled = view.busy === true || pending.has(rec.id);
   }
 
   function onCover(rec) {
@@ -480,7 +496,7 @@ function main() {
   }
 
   function panelRow(view) {
-    const model = Panel.rowModel(view, { narrow, widgets, chosen });
+    const model = Panel.rowModel(view, { narrow, widgets, chosen, pending: pendingOf(view.id) });
     const row = h("li", { class: "panel-row" });
     row.dataset.terminal = view.id;
     const top = h("div", { class: "panel-row-top" }, h("span", { class: `dot ${DOT_CLASS[model.dot]}`.trim() }));
@@ -543,14 +559,21 @@ function main() {
   }
 
   // ---- actions on terminals -----------------------------------------------------------------------------------
+  // The action shows as in progress from the moment it is sent (중지 중…, 삭제 중…); a 202 answer keeps it until the
+  // Hub lists the terminal not busy (its WebSocket state or the list) or the terminal is gone.
   async function runTerminal(action, id) {
     const view = viewOf(id);
-    if (!view) return;
-    const result = await Panel.terminalAction(api, action, view, { confirm: askConfirm });
+    if (!view || pending.has(id)) return;
+    const onSend = () => { pending.set(id, { action, accepted: false }); renderAll(); };
+    const result = await Panel.terminalAction(api, action, view, { confirm: askConfirm, onSend });
     if (result.cancelled) return;
+    const kept = pending.has(id) ? Panel.pendingAfterReply(pending.get(id), result) : null;
+    if (kept) pending.set(id, kept);
+    else pending.delete(id);
     if (result.unauthorized) { toLogin(); return; }
     if (!result.ok) showNotice(`${view.name}: ${Panel.errorText(result)}`);
     else if (result.json && result.json.terminal) noteView(result.json.terminal);
+    renderAll();
     refresh();
   }
 

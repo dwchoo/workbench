@@ -835,6 +835,9 @@ class RelayLifetimeTests(PaneHubCase):
         done = self.box.wb('hub', 'stop', timeout=60)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(await tab.wait_closed(15), 1001)
+        # ``wb hub stop`` returns once the Hub released its lock; the WebSockets are closed (1001) by then, but the
+        # process may still be finishing its exit for a few ms (measured 11-21 ms, state R, in 2 of 8 runs).
+        wait_until(lambda: not alive(self.hub_pid), 5)
         self.assertFalse(alive(self.hub_pid))
         self.assertTrue(await self.eventually(lambda: self.box.status(root)['shared_attachments'] == 0, 10),
                         'no relay outlives its Hub')

@@ -4,6 +4,11 @@ Session routes only (``@api``): no session -> 401, a state change without the se
 middleware); a Bearer API key is never read (AC-08/38). Bodies are one JSON object of at most 4 KiB with only the
 route's fields (else 400 ``bad_input``); replies are JSON, ``Cache-Control: no-store``: ``{"ok": true, ...}`` or
 ``{"ok": false, "reason": <code>, "detail": <fixed sentence>}``.
+
+An agent's stop or delete that has not finished within :data:`ACCEPT_WAIT` (its OMP is slow to end, the delete waits
+for the isolation check) is answered 202 ``{"ok": true, "terminal": <view, busy>}`` and goes on in the set; its end
+(``stopped``; ``gone``; or ``failed``/``delete_failed`` with ``message``) reaches the page as a WebSocket ``state`` /
+``gone`` and in ``GET /api/board`` (2026-11-01 user report: the page looked unchanged until the process had ended).
 """
 from __future__ import annotations
 
@@ -55,6 +60,7 @@ DETAIL = {  # fixed sentences: never an exception text or a path
     "backend_timeout": "결과를 알 수 없음 — pane 상태를 확인하세요.",
 }
 NO_STORE = {"Cache-Control": "no-store"}
+ACCEPT_WAIT = 0.5  # seconds a stop/delete may take before the reply is 202 (accepted, still running)
 
 
 class _BadInput(Exception):
@@ -275,16 +281,27 @@ def routes(board: Callable[[], object | None], panes: Callable[[], object | None
             if (name in ("stop", "delete") and kind != "agent") or (name == "close" and kind != "shell"):
                 raise BoardError("wrong_kind")
             _confirmed(body)
-            if name == "stop":
-                return reply({"terminal": await current.stop_terminal(terminal_id, actor="owner", address=address)})
+            if name in ("stop", "delete"):
+                return await accepted(current, terminal_id, current.stop_terminal(terminal_id, actor="owner",
+                                                                                  address=address)
+                                      if name == "stop" else current.delete(terminal_id, actor="owner",
+                                                                            address=address))
             if name == "restart":
                 return reply({"terminal": await current.restart(terminal_id, actor="owner", address=address)})
-            if name == "close":
-                await current.close(terminal_id, actor="owner", address=address)
-            else:
-                await current.delete(terminal_id, actor="owner", address=address)
+            await current.close(terminal_id, actor="owner", address=address)
             return reply({})
         return act
+
+    async def accepted(current, terminal_id: str, work) -> web.Response:
+        """``work`` (the set's stop or delete; it refuses at once or runs to its end shielded) answered as usual
+        when it ends within :data:`ACCEPT_WAIT`, else 202 with the busy view while it goes on."""
+        task = asyncio.ensure_future(work)
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())  # retrieved once answered 202
+        await asyncio.wait({task}, timeout=ACCEPT_WAIT)
+        if task.done():
+            result = task.result()  # BoardError -> the refusal
+            return reply({"terminal": result} if isinstance(result, dict) else {})
+        return reply({"terminal": current.view(terminal_id)}, 202)
 
     async def post_options(current, request, body):
         return reply({"options": await current.set_options(agent_limit=body.get("agent_limit"),

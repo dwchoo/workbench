@@ -277,6 +277,90 @@ test("the × of an agent stops it and of a shell closes it, each only after the 
   await settle();
 });
 
+// 2026-11-01 user report: an agent's x / 삭제 looked like nothing happened until its process had ended.
+// The answer to `suffix` waits for held.answer(reply, status). restore() also puts back BOARD's list: the page's list
+// is the default reply's own array, so a view the page takes (noteView) lands in BOARD.terminals.
+function holdAction(suffix) {
+  const real = globalThis.fetch;
+  const listed = BOARD.terminals.slice();
+  const held = { answer: null, restore: () => { globalThis.fetch = real; BOARD.terminals.splice(0, listed.length, ...listed); } };
+  globalThis.fetch = (path, options = {}) => {
+    if (!path.endsWith(suffix)) return real(path, options);
+    fetches.push({ path, method: options.method || "GET", body: JSON.parse(options.body), options });
+    return new Promise((resolve) => { held.answer = (reply, status) => resolve({ status, json: () => Promise.resolve(reply) }); });
+  };
+  return held;
+}
+const listedBusy = (id) => () => ({ ok: true, board: { state: "ok" }, options: BOARD.options,
+  terminals: BOARD.terminals.map((item) => (item.id === id ? { ...item, busy: true } : item)) });
+
+test("a confirmed stop shows 중지 중… on the widget and its row before the answer; a 202 keeps it until the Hub lists it not busy", async () => {
+  const held = holdAction("/stop");
+  try {
+    click(part(widgetOf(A2), "widget-close"));
+    await settle();
+    click(element("board-confirm-ok"));
+    await settle();
+    assert.ok(held.answer, "the stop was sent");
+    const widget = widgetOf(A2);
+    assert.equal(part(widget, "widget-status").textContent, "중지 중…");
+    assert.equal(part(widget, "widget-cover").hidden, false);
+    assert.equal(part(part(widget, "widget-cover"), "cover-text").textContent, "중지 중…");
+    assert.equal(part(widget, "widget-close").disabled, true);
+    assert.equal(part(rows(A2), "panel-state").textContent, "중지 중…");
+    replies.push(listedBusy(A2)); // the refresh after the answer: the Hub still stops it
+    held.answer({ ok: true, terminal: view(A2, "agent", "전처리", { busy: true }) }, 202);
+    await settle();
+    assert.equal(part(widgetOf(A2), "widget-status").textContent, "중지 중…", "accepted: still in progress");
+    message(socketOf(A2), { t: "state", terminal: view(A2, "agent", "전처리", { state: "stopped" }) });
+    await settle();
+    assert.equal(part(part(widgetOf(A2), "widget-cover"), "cover-text").textContent, "중지됨 — 시작");
+    assert.equal(part(widgetOf(A2), "widget-close").disabled, false);
+    assert.equal(part(rows(A2), "panel-state").textContent, "중지됨");
+  } finally {
+    held.restore();
+  }
+  message(socketOf(A2), { t: "state", terminal: view(A2, "agent", "전처리") }); // running again for the next tests
+});
+
+test("a refused stop ends 중지 중… and shows the Hub's sentence; a delete accepted (202) that then fails is told too", async () => {
+  let held = holdAction("/stop");
+  try {
+    click(part(widgetOf(A2), "widget-close"));
+    await settle();
+    click(element("board-confirm-ok"));
+    await settle();
+    assert.equal(part(widgetOf(A2), "widget-status").textContent, "중지 중…");
+    held.answer({ ok: false, reason: "terminal_busy", detail: "이 terminal의 다른 동작이 진행 중입니다." }, 409);
+    await settle();
+    assert.equal(part(widgetOf(A2), "widget-status").textContent, "실행 중");
+    assert.equal(element("board-notice").textContent, "전처리: 이 terminal의 다른 동작이 진행 중입니다.");
+  } finally {
+    held.restore();
+  }
+  const a1 = BOARD.terminals.find((item) => item.id === A1);
+  held = holdAction("/delete");
+  try {
+    click(buttonOf(rows(A1), "삭제"));
+    await settle();
+    click(element("board-confirm-ok"));
+    await settle();
+    assert.equal(part(rows(A1), "panel-state").textContent, "삭제 중…");
+    replies.push(listedBusy(A1));
+    held.answer({ ok: true, terminal: { ...a1, busy: true } }, 202);
+    await settle();
+    assert.equal(part(rows(A1), "panel-state").textContent, "삭제 중…");
+    message(socketOf(A1), { t: "state", terminal: { ...a1, state: "failed", detail: "delete_failed", message: "Board agent home not removed: x" } });
+    await settle();
+    assert.equal(element("board-notice").textContent,
+      "agent-1: Board agent의 home을 지우지 못했습니다. 목록에 남아 있으니 고친 뒤 다시 삭제하세요.");
+    assert.equal(part(rows(A1), "panel-state").textContent, "실패: delete_failed");
+  } finally {
+    held.restore();
+  }
+  message(socketOf(A1), { t: "state", terminal: a1 }); // as listed, for the next tests
+});
+
 test("panel delete and rows: delete asks first; show/hide and rename are in the same row", async () => {
   const row = rows(A1);
   assert.deepEqual(row.find((node) => node.tagName === "BUTTON").map((node) => node.textContent), ["숨기기", "중지", "이름 바꾸기", "삭제"].filter((x) => x !== "중지").concat([]).length ? row.find((node) => node.tagName === "BUTTON").map((node) => node.textContent) : []);
@@ -617,6 +701,31 @@ test("Ctrl+Shift+C copies the selection through the copy event, Hangul intact, a
 test("no keyboard shortcut is bound by the page (focus is the click only)", () => {
   assert.equal(documentListeners.keydown, undefined);
   assert.equal(windowListeners.keydown, undefined);
+});
+
+test("the × of an agent that is not running hides its widget: no dialog, no request, the row offers 보이기", async () => {
+  if (!widgetOf(A2)) { // hidden by an earlier test: show it, attached
+    click(buttonOf(rows(A2), "보이기"));
+    sockets.at(-1).onopen();
+    message(sockets.at(-1), ATTACHED(A2));
+  }
+  message(socketOf(A2), { t: "state", terminal: view(A2, "agent", "전처리", { state: "stopped" }) });
+  const before = fetches.length;
+  const socket = socketOf(A2);
+  assert.equal(part(widgetOf(A2), "widget-close").attrs["aria-label"], "전처리 숨기기");
+  click(part(widgetOf(A2), "widget-close"));
+  await settle();
+  assert.equal(element("board-confirm").open, false, "no dialog");
+  assert.equal(fetches.length, before, "no request: the agent, its memory and its registry entry stay");
+  assert.equal(widgetOf(A2), undefined);
+  assert.equal(socket.closed, true);
+  assert.equal(JSON.parse(storageData["wb.board.layout"]).widgets[A2].visible, false);
+  assert.equal(part(rows(A2), "panel-state").textContent, "중지됨");
+  click(buttonOf(rows(A2), "보이기")); // shown and running again
+  sockets.at(-1).onopen();
+  message(sockets.at(-1), ATTACHED(A2));
+  message(socketOf(A2), { t: "state", terminal: view(A2, "agent", "전처리") });
+  assert.equal(part(widgetOf(A2), "widget-close").attrs["aria-label"], "전처리 중지");
 });
 
 test("a second visit with a stored layout restores positions, sizes and hidden widgets (and the closed panel)", async () => {

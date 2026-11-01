@@ -404,16 +404,23 @@ def encode_run(request: dict) -> str:
     return base64.b64encode(json.dumps(request, separators=(",", ":")).encode()).decode("ascii")
 
 
-def managed_controller_source(shell: str, *, handoff_checks: bool = False) -> str:
-    """Persistent control shell launches a fixed helper with one opaque token."""
+def managed_controller_source(shell: str, *, handoff_checks: bool = False, keep_ps1: bool = False) -> str:
+    """Persistent control shell launches a fixed helper with one opaque token.
+
+    ``keep_ps1`` (HSB-D08, the Bash host shell): PS1 is not replaced with ``$ ``. The prompt the shell has at
+    this point of its init is recorded (``__b_ps1``) and the hook check compares PS1 with it. PS1 is only a
+    "hooks still ours" fingerprint: READY comes from PROMPT_COMMAND on fd 9 before PS1 is expanded, and input
+    accounting counts the bytes written, never the prompt bytes shown.
+    """
     helper = shlex.quote(str(Path(__file__).resolve()))
     bash = Path(shell).name == "bash"
     # HSB review fix 2: the persistent Bash controller calls builtins through ``builtin`` (and reads files with
     # ``$(<file)``) so a user function named printf/trap/read/cat/... cannot replace them. sh has no ``builtin``.
     b = "builtin " if bash and handoff_checks else ""
     read_traps = '$(< "$BOUNDARY_TRAPS")' if b else '$(cat "$BOUNDARY_TRAPS")'
-    prompt = ("PROMPT_COMMAND='__b_emit READY'\nPS1='$ '\n" if bash else
-              "PS1='$( __b_emit READY; printf \"$ \" )'\n")
+    keep_ps1 = keep_ps1 and bash
+    prompt = ("PROMPT_COMMAND='__b_emit READY'\n" + (f"{b}unset __b_ps1\n__b_ps1=$PS1\n" if keep_ps1 else "PS1='$ '\n")
+              if bash else "PS1='$( __b_emit READY; printf \"$ \" )'\n")
     prompt_check = (
         f'{b}[ "$PROMPT_COMMAND" = "__b_emit READY" ] || '
         f'{b}[ "$PROMPT_COMMAND" = "__b_emit PRIOR_HOOK; __b_emit READY" ]'
@@ -425,6 +432,12 @@ def managed_controller_source(shell: str, *, handoff_checks: bool = False) -> st
     )
     ps1_check = (f'{b}[ "$PS1" = \'$ \' ] || {{ {b}[ -n "$VIRTUAL_ENV" ] && '
                  f'{b}[ "$PS1" = "$VIRTUAL_ENV_PROMPT"\'$ \' ]; }}' if bash else ":")
+    if keep_ps1:
+        # the recorded prompt, or a venv prefix on it: stdlib ``VIRTUAL_ENV_PROMPT='(v) '`` and
+        # uv/virtualenv ``PS1="(${VIRTUAL_ENV_PROMPT}) $PS1"``
+        ps1_check = (f'{b}[ "$PS1" = "$__b_ps1" ] || {{ {b}[ -n "$VIRTUAL_ENV" ] && '
+                     f'{{ {b}[ "$PS1" = "$VIRTUAL_ENV_PROMPT$__b_ps1" ] || '
+                     f'{b}[ "$PS1" = "($VIRTUAL_ENV_PROMPT) $__b_ps1" ]; }}; }}')
     handoff = '__b_emit "HANDOFF:$$"; __b_loop'
     if handoff_checks:
         handoff = f'''__b_emit "HANDOFF:$$"

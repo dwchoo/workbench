@@ -8,6 +8,11 @@ pane's ``parent_mode`` returning to ``manual_prompt`` (a fresh READY) and as a m
 """
 from pathlib import Path
 import os
+import pwd
+import re
+import socket
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -20,7 +25,7 @@ BASH = ShellChoice("bash", "/usr/bin/bash")
 
 
 class BashrcCase(unittest.TestCase):
-    def start(self, rc: str | None, *, setup=None):
+    def start(self, rc: str | None, *, setup=None, extra_env=None):
         directory = tempfile.TemporaryDirectory(prefix="hsb-")
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
@@ -29,7 +34,8 @@ class BashrcCase(unittest.TestCase):
         if setup is not None:
             setup(self.home)
         self.shown = bytearray()
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "LANG": "C.UTF-8", "TERM": "xterm"}
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "LANG": "C.UTF-8", "TERM": "xterm",
+               **(extra_env or {})}
         started = time.monotonic()
         self.pane = ShellPane(BASH, env)
         self.startup_seconds = time.monotonic() - started
@@ -169,26 +175,144 @@ class ShKindTests(BashrcCase):
         self.assertIsNone(self.pane.shell_state()["user_rc"])
         self.assertEqual(self.output('echo "${RCVAR-unset}:${WORKBENCH_SHELL-unset}:${ENV-unset}"'),
                          "unset:unset:unset\n")
+        self.assertEqual(self.output('printf "%s" "$PS1"'), '$( __b_emit READY; printf "$ " )')
 
 
 class PromptTests(BashrcCase):
-    """HSB-D02: Workbench's PS1/PROMPT_COMMAND win; the user's prompt hook is not run (no PRIOR_HOOK slot)."""
+    """HSB-D02: Workbench's PROMPT_COMMAND wins; the user's prompt hook is not run (no PRIOR_HOOK slot).
+    HSB-D08: the rc's PS1 is kept (expectation changed from the former ``PS1='$ '``)."""
+
+    THEME = "\\[\\e[32m\\]\\u@\\h:\\w\\$\\[\\e[0m\\] "
 
     def check_prompt_reasserted(self):
-        self.assertEqual(self.output('printf "%s|%s|%s" "$PS1" "${#PROMPT_COMMAND[@]}" "$PROMPT_COMMAND"'),
-                         "$ |1|__b_emit READY")
+        self.assertEqual(self.output('printf "%s|%s" "${#PROMPT_COMMAND[@]}" "$PROMPT_COMMAND"'),
+                         "1|__b_emit READY")
         self.type_line("true")
         self.assertFalse((self.home / "pc-ran").exists(), "the rc's PROMPT_COMMAND ran at a prompt")
         self.assert_managed_ok()
 
     def test_ps1_theme_and_prompt_command_string(self):
-        self.start("PS1='\\[\\e[32m\\]\\u@\\h:\\w\\$\\[\\e[0m\\] '\n"
+        self.start(f"PS1='{self.THEME}'\n"
                    "PROMPT_COMMAND='touch \"$HOME/pc-ran\"; history -a'\n")
+        self.assertEqual(self.output('printf "%s" "$PS1"'), self.THEME)
         self.check_prompt_reasserted()
 
     def test_prompt_command_array(self):
         self.start("PROMPT_COMMAND=('history -a' 'touch \"$HOME/pc-ran\"')\n")
         self.check_prompt_reasserted()
+
+
+ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|[\x01\x02]")
+# Debian/Ubuntu /etc/skel/.bashrc with color_prompt=yes, plus its xterm title prefix
+DEBIAN_RC = ("PS1='${debian_chroot:+($debian_chroot)}\\[\\033[01;32m\\]\\u@\\h\\[\\033[00m\\]:"
+             "\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ '\n"
+             'case "$TERM" in xterm*|rxvt*) PS1="\\[\\e]0;${debian_chroot:+($debian_chroot)}\\u@\\h: \\w\\a\\]$PS1";; esac\n')
+DEFAULT_PS1 = "\\u@\\h:\\w\\$ "
+# /etc/bash.bashrc (Debian) sets no PS1 under sudo with SUDO_PS1: bash's own default ``\s-\v\$ `` is left
+NO_SYSTEM_PS1 = {"SUDO_USER": "hsb", "SUDO_PS1": "unused"}
+
+
+class UserPromptTests(BashrcCase):
+    """HSB-D08: the host shell keeps the prompt its init ends with (the rc's PS1, else an informative
+    ``\\u@\\h:\\w\\$ `` default) and the hook check compares PS1 with that recorded value."""
+
+    def take_back(self):
+        self.pane.state = self.pane.shell.request_takeover()
+        self.until(lambda: self.pane.state["parent_mode"] == "manual_prompt")
+
+    def plain(self) -> str:
+        return ANSI.sub(b"", bytes(self.shown)).decode("utf-8", "replace")
+
+    def informative(self, middle: str = "") -> str:
+        user = pwd.getpwuid(os.geteuid()).pw_name
+        return f"{user}@{socket.gethostname().split('.')[0]}:{os.getcwd()}{middle}$ "
+
+    def assert_prompt_shown_again(self):
+        """After a managed run and takeover the same prompt is drawn again and a second handoff works."""
+        shown = self.plain().count(self.informative(self.middle))
+        self.take_back()
+        self.until(lambda: self.plain().count(self.informative(self.middle)) > shown)
+        self.assert_managed_ok()
+
+    def test_debian_colored_prompt_is_shown_and_commands_complete(self):
+        self.middle = ""
+        self.start(DEBIAN_RC)
+        self.until(lambda: self.informative() in self.plain())
+        self.assertIn(b"\x1b[01;32m", bytes(self.shown))
+        self.assertIsNone(self.pane.shell_state()["user_rc"]["reason"])
+        self.type_line("true")
+        self.assert_managed_ok()
+        self.assert_prompt_shown_again()
+
+    def test_rc_without_ps1_or_no_rc_gets_the_informative_default(self):
+        self.middle = ""
+        for name, rc in (("rc without PS1", "export RCVAR=x\n"), ("no rc", None)):
+            with self.subTest(name):
+                self.start(rc, extra_env=NO_SYSTEM_PS1)
+                self.until(lambda: self.informative() in self.plain())
+                self.assertEqual(self.output('printf "%s" "$PS1"'), DEFAULT_PS1)
+                self.assert_managed_ok()
+                self.assert_prompt_shown_again()
+                self.pane.close()
+
+    def test_prompt_with_command_substitution_and_manual_edits(self):
+        self.middle = " (main)"
+
+        def tool(home):
+            (home / "bin").mkdir()
+            (home / "bin" / "wbbranch").write_text(
+                '#!/bin/sh\necho x >> "$HOME/branch-calls"\nsleep 0.2\nprintf " (main)"\n')
+            (home / "bin" / "wbbranch").chmod(0o755)
+        self.start('export PATH="$HOME/bin:$PATH"\n'
+                   "PS1='\\u@\\h:\\w\\[\\e[33m\\]$(wbbranch)\\[\\e[0m\\]\\$ '\n", setup=tool)
+        self.until(lambda: self.informative(" (main)") in self.plain())
+        out = self.home / "edited"
+        # typed right after READY while the slow substitution is still drawing; a backspace edit holds
+        # automation until the line's own READY
+        self.type_line(f"echo sub-okX\x7f > {out}")
+        self.assertEqual(out.read_text(), "sub-ok\n")
+        calls = len((self.home / "branch-calls").read_text().split())
+        self.type_line("true")
+        self.until(lambda: len((self.home / "branch-calls").read_text().split()) > calls)
+        self.assert_managed_ok()
+        self.assert_prompt_shown_again()
+
+    def test_ps1_changed_after_start_is_held_until_restored(self):
+        self.start(f"PS1='{DEFAULT_PS1}'\n")
+        self.type_line("PS1='x> '")
+        before = len(self.pane.shell._transport.events)
+        self.assertIsNone(self.pane.admit(b"wb-handoff\r"))
+        self.until(lambda: "HOOK_REJECTED" in self.pane.shell._transport.events[before:])
+        self.until(lambda: "unsupported_hook_or_trap" in self.pane.shell.snapshot()["held_reasons"]
+                   and self.pane.state["parent_mode"] == "manual_prompt")
+        self.type_line(f"PS1='{DEFAULT_PS1}'")
+        self.assert_managed_ok()
+
+    def test_virtualenv_prefix_on_the_recorded_prompt(self):
+        self.start(f"PS1='{DEFAULT_PS1}'\n")
+        venv = self.home / "venv"
+        subprocess.run(["/usr/bin/python3", "-m", "venv", "--without-pip", str(venv)], check=True)
+        forms = [venv / "bin" / "activate"]  # stdlib: VIRTUAL_ENV_PROMPT='(venv) ', PS1='(venv) '"$PS1"
+        if sys.prefix != sys.base_prefix and (Path(sys.prefix) / "bin" / "activate").is_file():
+            forms.append(Path(sys.prefix) / "bin" / "activate")  # uv/virtualenv: PS1="(${VIRTUAL_ENV_PROMPT}) $PS1"
+        for activate in forms:
+            with self.subTest(str(activate)):
+                self.type_line(f". {activate}")
+                self.assertTrue(self.output('printf "%s" "$PS1"').startswith("("))
+                self.assert_managed_ok()
+                self.take_back()
+                self.type_line("deactivate")
+                self.assertEqual(self.output('printf "%s" "$PS1"'), DEFAULT_PS1)
+                self.assert_managed_ok()
+                self.take_back()
+
+    def test_prompt_running_code_in_the_shell_itself_gets_the_default_with_a_reason(self):
+        self.start("PS1='${ echo hi; }\\$ '\n")
+        state = self.pane.shell_state()["user_rc"]
+        self.assertEqual(state["state"], "applied", state)
+        self.assertIn("PS1", state["reason"] or "")
+        self.assertEqual(self.output('printf "%s" "$PS1"'), DEFAULT_PS1)
+        self.assert_managed_ok()
 
 
 class OptionTests(BashrcCase):
@@ -323,15 +447,16 @@ unset __conda_setup
 
 
 class CondaTests(BashrcCase):
-    def test_conda_style_init_is_applied_without_its_prompt_prefix(self):
+    def test_conda_style_init_is_applied_with_its_prompt_prefix(self):
         def conda(home):
             (home / "conda" / "bin").mkdir(parents=True)
             (home / "conda" / "bin" / "conda").write_text(FAKE_CONDA)
             (home / "conda" / "bin" / "conda").chmod(0o755)
         self.start(CONDA_RC, setup=conda)
         self.assertEqual(self.pane.shell_state()["user_rc"]["state"], "applied")
-        self.assertEqual(self.output('type -t conda; echo "$CONDA_DEFAULT_ENV|${PATH%%:*}|$PS1"'),
-                         f"function\nbase|{self.home}/conda/bin|$ \n")
+        # HSB-D08 (expectation changed from ``|$ ``): the prompt the rc's conda init left is kept
+        self.assertEqual(self.output('type -t conda; echo "$CONDA_DEFAULT_ENV|${PATH%%:*}|${PS1:0:7}"'),
+                         f"function\nbase|{self.home}/conda/bin|(base) \n")
         self.assert_managed_ok()
 
 

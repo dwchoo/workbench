@@ -62,18 +62,31 @@ elif builtin test "$PWD" != "$__b_start_dir"; then
 fi
 builtin unset __b_start_dir __b_oldpwd_set __b_oldpwd
 """
+# HSB-D08: the Bash host shell keeps the prompt it is given (the system bashrc's and the user's rc's PS1, as in
+# the user's own terminal). Only bash's built-in ``\\s-\\v\\$ `` (no system/user prompt) becomes this informative
+# default, before the rc so the rc can still prefix or replace it.
+HOST_DEFAULT_PS1 = "\\u@\\h:\\w\\$ "
+_HOST_PROMPT_DEFAULT = ("if builtin test -z \"${PS1+x}\" || builtin test \"$PS1\" = '\\s-\\v\\$ '; then "
+                        f"PS1='{HOST_DEFAULT_PS1}'; fi\n")
+# HSB-D08: a prompt that runs code in the shell itself at every prompt (bash 5.3 ``${ cmd; }`` / ``${| cmd; }``,
+# after READY and the jobs probe) is replaced by the default and reported; ``$(...)``/backticks run in a subshell
+# and are kept. PS1 is a fingerprint only (lifecycle ``managed_controller_source(keep_ps1=True)``).
+_HOST_PROMPT_CLASS = ("__b_ps1_note=\n"
+                      f"case ${{PS1-}} in *'${{'[[:space:]\\|]*) __b_ps1_note=1 PS1='{HOST_DEFAULT_PS1}';; esac\n")
 # HSB-D05: what the rc may have left that the reset cannot undo, written (``builtin`` only) before the first
 # prompt: ``ps1`` / ``prompt_command`` (readonly), ``function:builtin``, ``enable -n <name>`` (disabled builtins)
-# and ``note:cwd`` (HSB-D07); ``end`` closes a complete report.
+# and ``note:cwd`` (HSB-D07) / ``note:ps1`` (HSB-D08); ``end`` closes a complete report.
 _USER_RC_CHECK = """{{
-builtin test "$PS1" = '$ ' || builtin echo ps1
+__b_ro=$(builtin declare -p PS1 2>/dev/null); __b_ro=${{__b_ro#declare -}}
+case ${{__b_ro%% *}} in *r*) builtin echo ps1;; esac
 builtin test "${{#PROMPT_COMMAND[@]}}" = 1 && builtin test "$PROMPT_COMMAND" = '__b_emit READY' || builtin echo prompt_command
 builtin test -z "$__b_shadow" || builtin echo function:builtin
 builtin test -z "$__b_disabled" || builtin printf '%s\\n' "$__b_disabled"
 builtin test -z "$__b_cwd_note" || builtin echo note:cwd
+builtin test -z "$__b_ps1_note" || builtin echo note:ps1
 builtin echo end
 }} >| {status}
-builtin unset __b_cwd_note __b_shadow __b_disabled
+builtin unset __b_cwd_note __b_ps1_note __b_ro __b_shadow __b_disabled
 """
 # HSB-D05: how long the rc may take before the host shell is started again without it.
 USER_RC_SECONDS = 10.0
@@ -123,15 +136,18 @@ class _Transport(ManagedLifecycleProbe):
             rc = shlex.quote(self._user_rc)
             # HSB-D01: like bash's own interactive non-login start, but the control FDs are hidden from it.
             setup = (_USER_RC_BEFORE + f"if [ -f {rc} ] && [ -r {rc} ]; then . {rc} 7<&- 8<&- 9>&-; fi\n"
-                     + _USER_RC_RESET + _USER_RC_CWD) + setup
+                     + _USER_RC_RESET + _HOST_PROMPT_CLASS + _USER_RC_CWD) + setup
+        elif self._host_bash:
+            setup = _HOST_PROMPT_CLASS + "builtin unset __b_ps1_note\n" + setup
         if self._host_bash:
-            setup = "export WORKBENCH_SHELL=1\n" + setup
+            setup = "export WORKBENCH_SHELL=1\n" + _HOST_PROMPT_DEFAULT + setup
         if self.choice.kind == "sh":
             setup += ("unset ENV\n" if self._user_env_value is None
                       else f"export ENV={shlex.quote(self._user_env_value)}\n")
         after = ("" if self._user_rc is None else
                  _USER_RC_CHECK.format(status=shlex.quote(str(self.rc_status_path))) + _USER_RC_AFTER)
-        return setup + managed_controller_source(self.choice.executable, handoff_checks=True) + after
+        return setup + managed_controller_source(self.choice.executable, handoff_checks=True,
+                                                 keep_ps1=self._host_bash) + after
 
     def _on_control_event(self, event):
         if event == f"HANDOFF:{self.pid}":
@@ -284,8 +300,11 @@ def _user_rc_path(environment):
     return os.path.join(home, ".bashrc") if os.path.isabs(home) else None
 
 
-_RC_PROBLEMS = {"ps1": "PS1을 Workbench 값으로 되돌릴 수 없음(readonly)",
+_RC_PROBLEMS = {"ps1": "PS1이 readonly라 Workbench가 prompt를 관리할 수 없음",
                 "prompt_command": "PROMPT_COMMAND를 Workbench 값으로 되돌릴 수 없음(readonly)"}
+
+_RC_NOTES = {"note:cwd": "시작 디렉터리로 돌아갈 수 없어(삭제됨 등) 셸의 현재 디렉터리를 유지함",
+             "note:ps1": f"PS1이 셸 안에서 명령을 실행하는 치환(${{ …; }})을 써서 기본 prompt({HOST_DEFAULT_PS1})를 씀"}
 
 
 def _user_rc_problem(t, seconds, on_note=None):
@@ -315,8 +334,9 @@ def _user_rc_problem(t, seconds, on_note=None):
             if problems:
                 return "; ".join(problems)
             if "READY" in t.events:
-                if "note:cwd" in report and on_note is not None:
-                    on_note("시작 디렉터리로 돌아갈 수 없어(삭제됨 등) 셸의 현재 디렉터리를 유지함")
+                notes = [text for item, text in _RC_NOTES.items() if item in report]
+                if notes and on_note is not None:
+                    on_note("; ".join(notes))
                 return None
         try:
             state = t._proc(t.pid)[0]

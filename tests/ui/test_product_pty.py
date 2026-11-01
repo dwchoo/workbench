@@ -1109,6 +1109,12 @@ class KillRestartHostShellPtyTests(RealBackendCase):
         ui.send(b"echo SHPID=$$\r")
         self.assertTrue(ui.until(lambda: re.search(r"SHPID=\d+", ui.text())), ui.text())
         shell = int(re.search(r"SHPID=(\d+)", ui.text()).group(1))
+        # HSB-D08: the host bash keeps the prompt it has at the end of init (system bashrc, or \u@\h:\w\$ ), not a
+        # fixed ``$ ``; record it as this shell expands it so the fresh shell can be checked for the same prompt
+        ui.send(b"printf 'P<%s>\\n' \"${PS1@P}\"\r")
+        self.assertTrue(ui.until(lambda: re.search(r"^xP<(.+)> *x$", ui.text(), re.M)), ui.text())
+        prompt = re.search(r"^xP<(.+)> *x$", ui.text(), re.M).group(1).replace("\x01", "").replace("\x02", "")
+        self.assertTrue(prompt.endswith(("$ ", "# ")), prompt)
         sleeps = []
 
         def cleanup_sleeps():  # only the sleeps found in this test's own shell session
@@ -1135,10 +1141,11 @@ class KillRestartHostShellPtyTests(RealBackendCase):
         self.assertTrue(ui.until(lambda: "Enter로 새 shell" in ui.text()), ui.text())
         ui.send(b"\r")  # Enter: a fresh shell
         self.assertTrue(ui.until(lambda: "host terminal 종료됨" not in ui.text() and "HOST SHELL" in ui.text()), ui.text())
-        # the restart is complete only when "다시 시작 중…" is gone and the new shell has drawn its own bare prompt
+        # the restart is complete only when "다시 시작 중…" is gone and the new shell has drawn its own prompt (the one
+        # recorded at init, as the first shell had it) alone on its line
         # (input sent while it is still starting is not delivered to the new shell)
-        self.assertTrue(ui.until(lambda: "다시 시작 중" not in ui.text() and re.search(r"^x\$ +x$", ui.text(), re.M)),
-                        ui.text())
+        drawn = re.compile(r"^x" + re.escape(prompt.rstrip()) + r" +x$", re.M)
+        self.assertTrue(ui.until(lambda: "다시 시작 중" not in ui.text() and drawn.search(ui.text())), ui.text())
         ui.send(b"echo NEWPID=$$ FRESH$((20+22))\r")
         self.assertTrue(ui.until(lambda: re.search(r"NEWPID=\d+ FRESH42", ui.text())), ui.text())
         fresh = int(re.search(r"NEWPID=(\d+) FRESH42", ui.text()).group(1))

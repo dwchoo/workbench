@@ -560,3 +560,86 @@ class WriterScan(unittest.TestCase):
             self.scan()
         for expected in ('55000', 'odd', f'errno {errno.EIO}'):
             self.assertIn(expected, str(raised.exception))
+
+
+class UnprovenWorkConsent(unittest.TestCase):
+    """2026-11-01 user report: a running WB made ``wb update`` refuse without asking.
+
+    A host shell with a typed-but-unsubmitted line reports ``shell_unknown`` and an OMP whose
+    probe failed reports ``omp_turn`` with ``idle: None``. Neither is a survivor, writer or
+    identity change (WU-AC-03), so it is shown as work and asked (WU-AC-02), like ``wb shutdown``.
+    Processes the shutdown never ends (``previous_survivor``, ``left_session``) still refuse, but
+    name the project, pid and what to do."""
+
+    SHELL_UNKNOWN = {'kind': 'shell_unknown', 'detail': 'host shell work identity is not provable'}
+    OMP_UNKNOWN = {'kind': 'omp_turn', 'role': 'worker', 'idle': None}
+
+    def setUp(self):
+        self.fixture = InstalledFixture()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+
+    class Tty(io.StringIO):
+        def isatty(self): return True
+
+    def updates(self):
+        return self.fixture.home/'state/omp-workbench/updates'
+
+    def test_unknown_host_shell_work_is_asked_and_an_approval_updates(self):
+        project, data, backend = self.fixture.project('project-a', [self.SHELL_UNKNOWN])
+        status, output, error = self.fixture.invoke(stdin=self.Tty('y\n'))
+        self.assertEqual(status, 0, output+error)
+        self.assertIn('[y/N]', output)
+        self.assertIn(str(project), output)
+        self.assertIn('shell_unknown', output)
+        self.assertLess(output.index('shell_unknown'), output.index('[y/N]'))
+        self.assertIn('업데이트 완료', output)
+        self.assertIsNotNone(backend.poll())
+        self.assertTrue(self.fixture.applied.exists())
+
+    def test_unknown_omp_turn_is_asked_and_a_decline_keeps_everything(self):
+        project, data, backend = self.fixture.project('project-a', [self.OMP_UNKNOWN])
+        status, output, error = self.fixture.invoke(stdin=self.Tty('n\n'))
+        self.assertEqual(status, 1, output+error)
+        self.assertIn('[y/N]', output)
+        self.assertIn('omp_turn', output)
+        self.assertIn('업데이트 취소', output)
+        self.assertIsNone(backend.poll())
+        self.assertFalse(self.fixture.applied.exists())
+        self.assertFalse(self.updates().exists())
+
+    def test_processes_the_shutdown_never_ends_are_named_with_project_and_next_step(self):
+        survivor = {'kind': 'previous_survivor', 'survivor_id': 's-1', 'name': 'manager', 'pid': 765432,
+                    'comm': 'sleep', 'stoppable': True,
+                    'note': 'left running by the previous backend; not ended by this shutdown'}
+        left = {'kind': 'left_session', 'pid': 765433, 'session': 765433,
+                'note': 'a host-shell descendant in another session; not ended by this shutdown'}
+        a, data_a, backend_a = self.fixture.project('project-a', [survivor])
+        b, data_b, backend_b = self.fixture.project('project-b', [left, self.SHELL_UNKNOWN])
+        status, output, error = self.fixture.invoke(stdin=self.Tty('y\n'))
+        self.assertEqual(status, 1, output+error)
+        self.assertNotIn('[y/N]', output)
+        self.assertNotIn('data dir error', error)
+        self.assertIn('생존', error)
+        for project, pid in ((a, 765432), (b, 765433)):
+            line = next((row for row in error.splitlines() if str(pid) in row), '')
+            self.assertIn(str(project), line, error)
+        self.assertIn('sleep', error)
+        self.assertIn('wb update', error)
+        self.assertIn('kill', error)
+        for backend in (backend_a, backend_b):
+            self.assertIsNone(backend.poll())
+        self.assertFalse(self.fixture.applied.exists())
+        self.assertFalse(self.updates().exists())
+
+    def test_without_a_terminal_the_cancel_says_why_and_how_to_proceed(self):
+        project, data, backend = self.fixture.project('project-a', [self.SHELL_UNKNOWN])
+        status, output, error = self.fixture.invoke(stdin=io.StringIO('y\n'))
+        self.assertEqual(status, 1, output+error)
+        self.assertIn(str(project), output)
+        self.assertIn('업데이트 취소', output)
+        self.assertIn('terminal', error)
+        self.assertIn('wb update', error)
+        self.assertIsNone(backend.poll())
+        self.assertFalse(self.fixture.applied.exists())
+        self.assertFalse(self.updates().exists())

@@ -231,6 +231,33 @@ def refuse_managed_caller(identities):
         raise DataDirError(message) from error
 
 
+BOARD_CALLER_TEXT = ('Board 웹 터미널 안에서는 업데이트할 수 없습니다 — Hub를 멈추면 이 터미널도 닫힙니다. '
+                     '바깥 터미널에서 wb update를 실행하세요.')
+
+
+def refuse_board_caller(hub):
+    """Refuse before anything stops when the caller runs inside a Board terminal (shell or agent) of the
+    running ``hub``: the Board marker in the environment, or the exact Hub process among the caller's
+    ancestors. An unreadable ancestry is refused too (fail-closed)."""
+    if hub is None:
+        return
+    if os.environ.get('WORKBENCH_BOARD_TERMINAL'):
+        raise DataDirError(BOARD_CALLER_TEXT)
+    record = hub.record or {}
+    try:
+        pid = os.getpid()
+        for _ in range(256):
+            fields = (Path('/proc')/str(pid)/'stat').read_bytes().rsplit(b') ', 1)[1].split()
+            if pid == record.get('pid') and int(fields[19]) == record.get('start_ticks'):
+                raise DataDirError(BOARD_CALLER_TEXT)
+            pid = int(fields[1])
+            if pid == 0:
+                return
+        raise ValueError('ancestry limit')
+    except (OSError, ValueError, IndexError) as error:
+        raise DataDirError('caller identity를 확인하지 못해 업데이트할 수 없습니다. 바깥 터미널에서 wb update를 실행하세요.') from error
+
+
 def _hub_version_text(version):
     if not isinstance(version, dict):
         return 'unknown'
@@ -329,6 +356,23 @@ def _wait_hub_exit(record):
         time.sleep(0.02)
 
 
+# Active-work kinds the backend shutdown never ends (it only reports them): no consent can cover them.
+UNENDED_KINDS = ('previous_survivor', 'left_session')
+
+
+def unended_text(blocked):
+    """The refusal for processes the shutdown never ends: each project, pid and what it is, then the next step."""
+    lines = ['업데이트 보류: WB 종료로 끝나지 않는 생존 process가 있어 아무것도 종료·백업·설치하지 않았습니다.']
+    for project, work in blocked:
+        if work.get('kind') == 'previous_survivor':
+            what = f"{work.get('comm') or '?'}, 이전 backend가 남긴 {work.get('name') or 'process'}"
+        else:
+            what = f"session {work.get('session')}, host shell에서 다른 session으로 떨어져 나간 process"
+        lines.append(f"  - {project}: pid {work.get('pid')} ({what})")
+    lines.append('이 process를 직접 확인하고 끝낸 뒤(예: kill PID) 외부 terminal에서 다시 `wb update`를 실행하세요.')
+    return '\n'.join(lines)
+
+
 UNVERIFIED_SHOWN = 8
 
 
@@ -346,8 +390,9 @@ def _run(args, fence_descriptor):
         identities = discover(args)
         refuse_managed_caller(identities)
         hub = hub_to_stop()
+        refuse_board_caller(hub)  # stopping the Hub would close a Board terminal running this update
         owned = hub_active(hub)  # e.g. the Board agent set: joins the one question below
-        projects, live, active = [], [], []
+        projects, live, active, blocked = [], [], [], []
         for identity in identities:
             item = {'data_root':str(identity.layout.root), 'project_root':str(identity.project_root or identity.layout.root.parent),
                     'project_id':identity.project_id, 'snapshot':identity.record, 'shutdown':None}
@@ -361,13 +406,18 @@ def _run(args, fence_descriptor):
                 raise DataDirError('backend의 종료 확인을 준비할 수 없습니다.')
             if pending.get('scope_bound') is not True:
                 raise DataDirError('이 backend는 표시한 작업에 결합된 종료 동의를 지원하지 않습니다; 작업을 직접 확인·종료한 뒤 다시 업데이트하세요.')
-            if any(work.get('kind') in ('previous_survivor','left_session','shell_unknown') or
-                   (work.get('kind') == 'omp_turn' and work.get('idle') is None) for work in pending['active']):
-                raise DataDirError('생존 process 또는 확인되지 않은 작업이 있습니다; 업데이트를 보류합니다.')
+            # Only processes the shutdown never ends block the update (WU-AC-03). Unproven host shell
+            # work (shell_unknown) or an OMP turn state the probe missed (idle None) is not idle: it is
+            # shown in the question below and stopped only on a yes, like `wb shutdown` (WU-AC-02).
+            blocked.extend((item['project_root'], work) for work in pending['active']
+                           if work.get('kind') in UNENDED_KINDS)
             item['snapshot'] = client.snapshot()
             live.append((identity, client, pending, item))
             if pending['active']:
                 active.append({'project':item['project_root'], 'active':pending['active']})
+        if blocked:
+            print(unended_text(blocked), file=sys.stderr)
+            return 1
         if active or owned:
             print('업데이트를 위해 다음 작업과 backend·양 역할 OMP·host shell을 종료합니다:')
             if active:
@@ -381,7 +431,13 @@ def _run(args, fence_descriptor):
                 # The Hub joins an existing question; it never asks one by itself.
                 print(hub_stop_notice(hub))
             try:
-                if sys.stdin is None or not sys.stdin.isatty() or input('종료·기록·백업 후 업데이트할까요? [y/N] ').strip().lower() != 'y':
+                if sys.stdin is None or not sys.stdin.isatty():
+                    # No --yes by design (USAGE): only a terminal answer authorizes stopping work.
+                    print('업데이트 취소: 작업은 유지됩니다.')
+                    print('확인할 terminal이 없어(비대화형 입력) 아무것도 종료하지 않았습니다. 위 작업을 끝내도 되면 '
+                          '외부 terminal에서 `wb update`를 직접 실행해 [y/N]에 y로 답하세요.', file=sys.stderr)
+                    return 1
+                if input('종료·기록·백업 후 업데이트할까요? [y/N] ').strip().lower() != 'y':
                     print('업데이트 취소: 작업은 유지됩니다.')
                     return 1
             except (EOFError, KeyboardInterrupt, OSError, ValueError):

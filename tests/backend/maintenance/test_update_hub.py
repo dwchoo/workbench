@@ -557,3 +557,54 @@ class BoardSetUpdateTests(UpdateHubFixture):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BoardTerminalCallerTests(UpdateHubFixture):
+    """2026-11-01: ``wb update`` started inside a Board terminal (shell or agent) refuses before anything stops:
+    stopping the Hub would close that very terminal. Detected by the Board marker or by the Hub in the ancestry."""
+
+    BOARD_TEXT = 'Board 웹 터미널 안에서는 업데이트할 수 없습니다'
+
+    def assert_refused_untouched(self, status, output, error, backend):
+        self.assertEqual(status, 1, output + error)
+        self.assertIn(self.BOARD_TEXT, error)
+        self.assertIn('바깥 터미널', error)
+        self.assertNotIn('[y/N]', output)
+        self.assertEqual(self.events, [])
+        self.assertIsNone(backend.poll())
+        self.assertFalse(self.applied.exists())
+        self.assertFalse(self.updates().exists())
+
+    def test_the_board_marker_refuses_and_keeps_the_hub_and_backend(self):
+        hub = self.start_hub()
+        project, data, backend = self.recorded_project('project-a', [])
+        self.env['WORKBENCH_BOARD_TERMINAL'] = '1'
+        status, output, error = self.invoke(stdin=Tty('y\n'), tool=self.recording_tool)
+        self.assert_refused_untouched(status, output, error, backend)
+        self.assertIsNone(hub.poll())
+        self.assertEqual(flock_holder(self.hub_lock), hub.pid)
+
+    def test_a_hub_in_the_caller_ancestry_refuses_without_the_marker(self):
+        from unittest.mock import patch
+        from workbench.backend import update
+        from workbench.backend.boot import read_boot_id
+        from workbench.hub import process as hub_process
+        from workbench.hub.paths import hub_layout
+        project, data, backend = self.recorded_project('project-a', [])
+        parent = os.getppid()  # a real ancestor of the updater stands for the Hub that runs the Board shell
+        ticks = int(Path(f'/proc/{parent}/stat').read_bytes().rsplit(b') ', 1)[1].split()[19])
+        with patch.dict(os.environ, self.env, clear=True):
+            layout = hub_layout()
+        record = {'pid': parent, 'start_ticks': ticks, 'uid': os.geteuid(), 'boot_id': read_boot_id()}
+        identity = hub_process.HubIdentity(hub_process.RUNNING, layout, record)
+        with patch.object(update, 'hub_to_stop', return_value=identity), \
+                patch.object(update, 'stop_hub_for_update', side_effect=AssertionError('Hub stop attempted')):
+            status, output, error = self.invoke(stdin=Tty('y\n'), tool=self.recording_tool)
+        self.assert_refused_untouched(status, output, error, backend)
+
+    def test_the_marker_without_a_running_hub_does_not_refuse(self):
+        project, data, backend = self.recorded_project('project-a', [])
+        self.env['WORKBENCH_BOARD_TERMINAL'] = '1'
+        status, output, error = self.invoke(tool=self.recording_tool)
+        self.assertEqual(status, 0, output + error)
+        self.assertIn('업데이트 완료', output)

@@ -71,6 +71,8 @@ _PLAIN_FIELD = re.compile(rb"(?<![A-Za-z0-9_.\"'-])(" + _KEY + rb")([ \t]*+[:=][
 # listener's origin (no path; ``wb_inbox.py`` adds ``/api/v1/…``).
 KEY_ENV = "WB_API_KEY"
 URL_ENV = "WB_HUB_URL"
+# Set in every Board terminal (agent and shell): `wb update` refuses there, since stopping the Hub closes it.
+BOARD_TERMINAL_ENV = "WORKBENCH_BOARD_TERMINAL"
 NO_PROXY_ENV = ("NO_PROXY", "no_proxy")  # urllib follows ``*_PROXY``: the loopback listener is always direct
 CHECK_ROLE = "board"
 DEFAULT_SHELL = "/bin/sh"
@@ -467,6 +469,7 @@ def board_environment(base: Mapping[str, str], home: omp_home.OmpHome, key: str,
     env["TERM"] = DISPLAY_TERM
     env[KEY_ENV] = key
     env[URL_ENV] = url
+    env[BOARD_TERMINAL_ENV] = "1"
     for name in NO_PROXY_ENV:
         env[name] = _with_loopback(env.get(name))
     return env
@@ -639,6 +642,7 @@ class BoardLauncher:
             raise BoardLaunchError("shell_unavailable", shell)
         env = utf8_locale(hub_environment(self.environment))
         env["TERM"] = DISPLAY_TERM
+        env[BOARD_TERMINAL_ENV] = "1"
         return ShellLaunch([shell], env, str(omp_home.environment_home(self.environment)))
 
     def _check(self, started: AgentLaunch, cancel: threading.Event | None) -> str | None:

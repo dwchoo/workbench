@@ -458,3 +458,11 @@ class BoardOmpLogTests(LauncherCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BoardTerminalMarkerTests(LauncherCase):
+    """``wb update`` refuses inside a Board terminal: the agent and the shell both carry the marker."""
+
+    def test_agent_and_shell_environments_carry_the_board_terminal_marker(self):
+        self.assertEqual(self.prepare().env.get('WORKBENCH_BOARD_TERMINAL'), '1')
+        self.assertEqual(self.launcher.prepare_shell().env.get('WORKBENCH_BOARD_TERMINAL'), '1')

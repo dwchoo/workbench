@@ -146,7 +146,9 @@ class WorkerRestrictionTests(unittest.TestCase):
         self.assertEqual(argv.count("--tools"), 1)
         tools = argv[argv.index("--tools") + 1].split(",")
         self.assertFalse({"bash", "eval", "python", "browser", "ssh"} & set(tools), tools)
-        self.assertTrue({"read", "grep", "glob", "edit", "write", "web_search", "todo"} <= set(tools), tools)
+        # manager-worker-roles MWR-D07 (Q69 (b)) replaced C-D68 (1)'s "edit/write kept": the worker has no file tools.
+        self.assertFalse({"edit", "write"} & set(tools), tools)
+        self.assertTrue({"read", "grep", "glob", "web_search", "todo"} <= set(tools), tools)
         self.assertIn("task", tools, "the worker keeps subagents (Workbench-only, C-D68 (2))")
         self.assertLess(argv.index("--tools"), argv.index("--extension"))
         self.assertNotIn("--tools", self.command("manager"), "C-D68 (3): the manager keeps OMP's tools")

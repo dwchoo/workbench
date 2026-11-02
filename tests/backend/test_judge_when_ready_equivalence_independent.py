@@ -91,6 +91,14 @@ BASELINES = load_baselines()
 BASE_TASKS = BASELINES["tasks"] if BASELINES else None
 BASE_BINDING = BASELINES["binding"] if BASELINES else None
 BASE_AUTOMATION = BASELINES["automation"] if BASELINES else None
+# Intentional text delta (manager-worker-roles MWR-D07, a7c583b): only the wording of ``MANAGER_RULE`` changed, not
+# where it is returned. The baseline gets the current wording (guarded, so any other drift of the constant fails) and
+# the differential still proves the rule appears in exactly the same results as before.
+PRE_MWR_MANAGER_RULE = ("The worker does this Task; do not do it yourself (no commands, edits or checks for it). End "
+                        "your turn and wait for the worker's to_manager report.")
+if BASE_TASKS is not None:
+    assert BASE_TASKS.MANAGER_RULE == PRE_MWR_MANAGER_RULE, BASE_TASKS.MANAGER_RULE
+    BASE_TASKS.MANAGER_RULE = current_tasks.MANAGER_RULE
 needs_baseline = unittest.skipIf(BASELINES is None, f"git cannot provide {BASELINE_REV} (differential checks only)")
 
 try:  # layer B reuses the whole-flow harness of the sibling differential suite
@@ -1307,6 +1315,9 @@ class AccessorPins(unittest.TestCase):
                               "TaskFlow._start_user_stop", "TaskFlow._start_user_stop.run",
                               "TaskFlow._to_worker.dispatch", "TaskFlow._to_worker_decision",
                               "TaskFlow._work_follow_up.follow_up", "TaskFlow.cancel_by_user"}
+    # manager-worker-roles MWR-D07 (a7c583b) reworded one validation message of repo_relative_paths ("the worker may
+    # change" -> "the Task may change"; the worker no longer edits files); the function body is otherwise unchanged.
+    MWR_D07_CHANGED = {"repo_relative_paths"}
     PRE_CS_REV = "ee5a312"  # main HEAD just before a8e630d (the first CS-O01/CS-O02 commit)
 
     @staticmethod
@@ -1333,7 +1344,8 @@ class AccessorPins(unittest.TestCase):
         after = self._functions((REPO / "src/workbench/backend/flow_tasks.py").read_text())
         self.assertEqual(set(before) - set(after), set())
         self.assertEqual({name for name in before if before[name] != after[name]},
-                         {"TaskFlow._judge_when_ready"} | self.CS_O01_O02_CHANGED | self.PHASE2_TI11_TI13_CHANGED)
+                         {"TaskFlow._judge_when_ready"} | self.CS_O01_O02_CHANGED | self.PHASE2_TI11_TI13_CHANGED
+                         | self.MWR_D07_CHANGED)
         self.assertEqual(set(after) - set(before),
                          self.JUDGE_REFACTOR_ADDED | self.CS_O01_O02_ADDED | self.PHASE2_TI11_TI13_ADDED)
 
@@ -1350,7 +1362,7 @@ class AccessorPins(unittest.TestCase):
         judge = {"TaskFlow._judge_when_ready"} | self.JUDGE_REFACTOR_ADDED
         self.assertEqual({name for name in judge if before.get(name) != after.get(name)}, set())
         self.assertEqual({name for name in before if before[name] != after[name]},
-                         self.CS_O01_O02_CHANGED | self.PHASE2_TI11_TI13_CHANGED)
+                         self.CS_O01_O02_CHANGED | self.PHASE2_TI11_TI13_CHANGED | self.MWR_D07_CHANGED)
         self.assertEqual(set(after) - set(before), self.CS_O01_O02_ADDED | self.PHASE2_TI11_TI13_ADDED)
 
 

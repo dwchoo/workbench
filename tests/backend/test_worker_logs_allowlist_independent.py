@@ -12,7 +12,8 @@ from workbench.backend import launcher
 
 class WorkerLogsAllowlistTests(unittest.TestCase):
     # Requirement-owned examples, deliberately not imported from launcher allowlists.
-    WORKER = ("read", "grep", "glob", "edit", "write", "web_search", "todo", "task",
+    # The worker has no edit/write since manager-worker-roles MWR-D07 (MWR-AC-07); the manager keeps them.
+    WORKER = ("read", "grep", "glob", "web_search", "todo", "task",
               "to_manager", "terminal", "workbench_logs")
     MANAGER = ("read", "grep", "glob", "edit", "write", "bash", "eval", "web_search",
                "todo", "task", "wait", "to_worker", "terminal", "workbench_logs")
@@ -35,6 +36,12 @@ class WorkerLogsAllowlistTests(unittest.TestCase):
 
     def test_bash_and_eval_remain_worker_tool_leaks(self):
         for tool in ("bash", "eval"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.leaks((*self.WORKER, tool)), [f"tool:{tool}"])
+
+    def test_edit_and_write_are_worker_tool_leaks(self):
+        # MWR-AC-07: a worker edit/write observed in the OMP is reported as a leak.
+        for tool in ("edit", "write"):
             with self.subTest(tool=tool):
                 self.assertEqual(self.leaks((*self.WORKER, tool)), [f"tool:{tool}"])
 

@@ -95,6 +95,15 @@ def load_baselines():
 
 BASELINES = load_baselines()
 BASE_TERMINAL, BASE_TASKS = BASELINES if BASELINES else (None, None)
+# Intentional text delta (manager-worker-roles MWR-D07, a7c583b): the wording of ``MANAGER_RULE`` changed (the manager
+# now writes the Task's files and scripts beforehand); where and when the rule is returned did not. The baseline gets
+# the current wording so the differential still proves the rule appears in exactly the same results as before; the
+# guard makes any other drift of the baseline constant fail loudly instead of being overwritten.
+PRE_MWR_MANAGER_RULE = ("The worker does this Task; do not do it yourself (no commands, edits or checks for it). End "
+                        "your turn and wait for the worker's to_manager report.")
+if BASE_TASKS is not None:
+    assert BASE_TASKS.MANAGER_RULE == PRE_MWR_MANAGER_RULE, BASE_TASKS.MANAGER_RULE
+    BASE_TASKS.MANAGER_RULE = current_tasks.MANAGER_RULE
 needs_baseline = unittest.skipIf(BASELINES is None, f"git cannot provide {BASELINE_REV} (differential checks only)")
 _SAVED: list[tuple[types.ModuleType, str, object]] = []
 

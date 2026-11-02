@@ -1,6 +1,6 @@
 # 도메인 용어
 
-정의의 출처: [Phase 2 PRD](docs/OMP_Workbench_Phase2_Task_Inbox_PRD_v0.1.md), [Core 인터뷰 결정](docs/features/core-workbench/BRIEF.md), [WB 작업 기록 인터뷰 결정](docs/features/workbench-records/BRIEF.md), [명령 stop 인터뷰 결정](docs/features/command-stop/BRIEF.md), [Web Board 사용성·외부 요청 API 결정](docs/features/web-board-ux/BRIEF.md).
+정의의 출처: [Phase 2 PRD](docs/OMP_Workbench_Phase2_Task_Inbox_PRD_v0.1.md), [Core 인터뷰 결정](docs/features/core-workbench/BRIEF.md), [WB 작업 기록 인터뷰 결정](docs/features/workbench-records/BRIEF.md), [명령 stop 인터뷰 결정](docs/features/command-stop/BRIEF.md), [Web Board 사용성·외부 요청 API 결정](docs/features/web-board-ux/BRIEF.md), [host shell bashrc 결정](docs/features/host-shell-bashrc/BRIEF.md).
 요구사항의 합의 상태와 미결정 사항은 해당 기능의 BRIEF에서 관리한다.
 
 | 용어 | 의미 |
@@ -25,7 +25,7 @@
 | 개발용 worktree | Manager 또는 사용자가 코드를 수정하는 Git 작업 디렉터리. 실행용 worktree와 분리한다. |
 | Terminal 입력 제어권 | Host terminal에 입력할 주체를 구분하는 권한. 사용자 인수 요청 즉시 새 자동 전송을 막는다. 이미 전달된 명령의 실행 상태와 실제 인수 확인은 별도로 다루며, 인수만으로 실행 중 프로세스를 종료하지 않는다. |
 | Terminal 인수 확인 | 인수 요청 뒤 현재 입력 대상과 제어 상태를 확인한 사실. 이미 전달된 명령의 취소·종료를 뜻하지 않는다. 수동 입력은 확인된 현재 대상에 전달한다. |
-| Host persistent terminal | Workbench가 실행되는 host의 shell 환경과 상태를 유지하며 명령을 실행하고 출력을 보여주는 terminal. 사용자·agent의 입력 권한과 앱 종료 후 생존 여부는 별도 동작 정책이다. |
+| Host persistent terminal | Workbench가 실행되는 host의 shell 환경과 상태를 유지하며 명령을 실행하고 출력을 보여주는 terminal. 사용자·agent의 입력 권한과 앱 종료 후 생존 여부는 별도 동작 정책이다. [2026-11-02 개정: Bash host shell은 `$HOME/.bashrc`를 읽고 rc가 정한 prompt(PS1)를 유지하며, rc가 안전하지 않으면 rc 없이 다시 시작한다. sh는 그대로다. [host-shell-bashrc BRIEF](docs/features/host-shell-bashrc/BRIEF.md) HSB-D01~D08.] |
 | 관리된 shell | cwd·export·검증된 conda/venv 전환을 지원하며, 비호환 hook·trap 변경이나 상태 불명에서는 자동 복귀를 보류하는 Workbench 전용 shell. 같은 사용자 권한 코드의 고의적 내부 변조·event 위조를 방어하는 보안 경계는 아니다. |
 | 자동 제어 대기 | 사용자가 같은 shell에서 수동 작업 뒤 handoff 절차(명령은 [Core BRIEF](docs/features/core-workbench/BRIEF.md)의 C-AC-08)를 실행하고 상태 확인을 거친 뒤, 그 interpreter가 prompt로 돌아가지 않고 전용 control 경로로 자동 명령을 기다리는 상태. 같은 shell의 PID·cwd·환경을 보존한다. |
 | 화면 분리 / detach | 사용자 화면 연결만 닫는 동작. 같은 host에서 Workbench 실행·manager·worker는 유지된다. 주기 모델 점검은 자동화 활성 중 계속되고 일시정지 중 새로 시작하지 않는다. |
@@ -51,7 +51,11 @@
 | Workbench 사용자 skill | Workbench가 repo `skills/`에 두고 Hub가 `/skill/`로 제공하는, Workbench 밖의 agent(Claude Code·Codex·OMP 등)와 Board agent가 설치해 쓰는 skill. Manager·worker용 WB 내장 skill과 개발용 `.agents/skills/`와 구분한다. |
 | `wb-inbox` skill | 외부 요청 API를 쓰는 Workbench 사용자 skill. `SKILL.md`와 Python 표준 라이브러리 script 하나로 되어 있고, `WB_HUB_URL`·`WB_API_KEY`를 env 또는 `.env`에서 읽는다. API key 등급이 허용하는 동작만 할 수 있다. |
 | Board agent | Hub가 실행·소유하는 소유자 전용 OMP agent. 어느 WB 프로젝트의 manager와도 별개이며, 등록된 WB 프로젝트들의 요청을 찾고 작성·정리한다. 사용자의 일반 shell과 같은 권한으로 동작한다. MCP는 쓰지 않고 Hub 내부 listener의 외부 요청 API를 `wb-inbox` skill로만 쓴다(Hub가 시작마다 주는 system key 사용). 여러 개일 수 있고 각자 이름·세션·메모리·시작마다의 system key를 가진다(web-board-ux 트랙 D). |
-| Board agent 세트 / 웹 터미널 | Web Board에서 소유자가 쓰는 Board agent와 일반 shell 화면(Board workspace). agent·shell 여러 개를 격자 widget으로 쓰고, 브라우저를 닫아도 유지되며, 한 terminal에 여러 연결(브라우저·기기)이 함께 붙어 보고 입력한다(인수 없음, [web-board-ux BRIEF](docs/features/web-board-ux/BRIEF.md) WBX-D42~D58). Manager·worker·host terminal 화면은 포함하지 않는다. |
+| Board agent 세트 / 웹 터미널 | Web Board에서 소유자가 쓰는 Board agent와 일반 shell 화면(Board workspace). agent·shell 여러 개를 격자 widget으로 쓰고, 브라우저를 닫아도 유지되며, 한 terminal에 여러 연결(브라우저·기기)이 함께 붙어 보고 입력한다(인수 없음, [web-board-ux BRIEF](docs/features/web-board-ux/BRIEF.md) WBX-D42~D58). Manager·worker·host terminal 화면은 Board agent 세트에 포함하지 않으며 "프로젝트 pane widget"이 따로 더한다(WBX-D59~D67). |
+| 작업 공간 / Board workspace | Web Board `/board`의 격자 widget 화면. widget은 격자에 맞춰 놓이고 제목 막대를 끌어 옮기며 모서리를 끌어 크기를 바꾸고 서로 겹치지 않는다. 배치는 브라우저별이다. 왼쪽 panel에서 widget을 더한다. 위 "WB 프로젝트"를 뜻하는 일상어 "workspace"와 다르다([web-board-ux BRIEF](docs/features/web-board-ux/BRIEF.md) 트랙 D, WBX-D42~D58). |
+| Board terminal (agent / shell) | Board workspace의 widget 하나가 가리키는 Hub 소유 terminal. agent는 Board agent의 OMP 화면이고 shell은 일반 shell이다. 여러 개 둘 수 있고 이름을 바꿀 수 있으며 sandbox 없이 소유자와 같은 OS 사용자로 돈다([ADR-0003](docs/adr/0003-board-agent-without-sandbox.md)). shell의 기본 program은 bash이고 찾지 못하면 sh다(`$SHELL`은 보지 않는다). 브라우저를 닫아도 유지되고 Hub 재시작에서 끝난다(WBX-D45·D56·D68·D69). |
+| 공유 연결 (`share_attach`) | 한 terminal 또는 pane에 여러 브라우저·기기가 함께 붙어 같은 출력을 보고 입력하는 연결. Board terminal에서는 한 연결 lease를 대신하며 인수가 없다(WBX-D54). 프로젝트 pane에서는 ui_v1 `share_attach`·`share_detach` request로 TUI의 primary `attach`와 따로 붙고, Hub가 프로젝트마다 하나를 모든 웹 연결에 나누어 쓴다. TUI의 `attached_elsewhere`는 그대로다(WBX-D54·D65·D66). |
+| 프로젝트 pane widget | Board workspace에서 한 WB 프로젝트의 manager / worker / host terminal 화면 하나를 보이는 widget("<프로젝트 이름> · manager" 등). TUI가 붙어 있는 동안에도 보고 입력할 수 있고 TUI가 pane 크기를 정하면 웹은 따른다. host 입력은 backend의 기존 입력 주인 규칙을 따르며 거절 이유를 보인다. 버튼은 host 인수 요청·확인·넘기기, 명령 중지, 재시작, 강제 종료다. API key로는 닿지 않는다(WBX-D59~D67, WBX-AC-39~47). |
 | 결과 요약 / 결과 전체 보기 | 요약은 manager가 요청을 닫으며 남긴 최종 보고 요약이다. 전체 보기는 사용자가 명시할 때만 여는 run 보고 원문·실행 로그·산출물 조회로, 프로젝트 root 안의 파일로 한정한다. |
 | 승인 명세 / task specification | Manager가 권한 범위 안에서 확정하는 실행 조건과 완료 기준. 원본 요청과 구분하며 task ID와 revision으로 식별한다. |
 | Task | 하나의 목표·완료 조건과 실행·복구 이력을 묶는 작업 단위. 명세 revision이나 commit 변경만으로 별도 작업이 되지 않는다. |

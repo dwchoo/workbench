@@ -28,7 +28,7 @@ Revision: r1.13; state: **승인된 r1.12 기준에 사용자 결정 C-D55 반�
 
 **포함:** 세 영역 화면, 원본 OMP TUI, 내부 작업·질문·답변·보고 전달, 사용자 위임 범위와 입력 제어권, 같은 host terminal 실행·관측, 1분 모델 점검, 근거 기반 hang 조사, 실패 복구, 자체 detach/재접속, 작업·결과 기록, commit 기반 worktree 운영 가이드.
 
-**제외:** Phase 2 외부 MCP·웹 서버, Windows, 초기 macOS 출시, inline image 필수 호환, 전용 worktree 자동 관리·삭제 기능, 실행 중 다음 실험을 병렬 개발하는 기능의 보장, 다수 worker, 원격 공개 서비스, 초기 zsh 지원. Worktree는 보안 sandbox나 공유 자원 격리를 보장하지 않는다.
+**제외:** Phase 2 외부 MCP·웹 서버, Windows, 초기 macOS 출시, inline image 필수 호환, 전용 worktree 자동 관리·삭제 기능, 실행 중 다음 실험을 병렬 개발하는 기능의 보장, 다수 worker, 원격 공개 서비스, 초기 zsh 지원. Worktree는 보안 sandbox나 공유 자원 격리를 보장하지 않는다. [2026-11-02 개정: 이 제외는 1차 범위의 경계다. Phase 2 웹 게시판(Hub)은 구현됐고 웹의 pane 보기·입력은 → [web-board-ux BRIEF](../web-board-ux/BRIEF.md) WBX-D59~D67. MCP는 쓰지 않는다 → [ADR-0006](../../adr/0006-rest-skill-single-external-contact.md).]
 
 이 문서는 제품 의도와 수락 기준이다. 실제 구현 진행과 게이트 결과는 별도 workflow 기록을 따른다.
 

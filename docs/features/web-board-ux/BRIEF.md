@@ -234,7 +234,7 @@ CONTEXT.md에서 MCP 없는 상태로 바꾼 용어에는 "(WBX 트랙 B 완료 
 
 ### 트랙 D가 개정하는 기존 결정(2026-10-29)
 
-원문은 고치지 않고 각 자리에 한 줄 개정 주석(이 문서 WBX-D42~D58을 가리킴)만 달았다. 주석을 단 곳에 ✓를 붙였다. USAGE는 현재 동작 설명이므로 지금은 "트랙 D에서 바뀜" 한 줄만 달고, 구현 뒤 WBX-D3가 현재 동작으로 다시 쓴다.
+원문은 고치지 않고 각 자리에 한 줄 개정 주석(이 문서 WBX-D42~D58을 가리킴)만 달았다. 주석을 단 곳에 ✓를 붙였다. USAGE는 현재 동작 설명이므로 지금은 "트랙 D에서 바뀜" 한 줄만 달고, 구현 뒤 WBX-D3가 현재 동작으로 다시 쓴다. [2026-11-02: 트랙 D 구현(`b438a7f`, `91bce86`)과 USAGE 다시 쓰기(WBX-D3, `8cd9a12`)는 commit됐다. 이 절의 "구현 뒤"는 모두 끝난 일이다.]
 
 | 기존 | 문서 | 개정 내용 | 근거 |
 |---|---|---|---|
@@ -243,14 +243,14 @@ CONTEXT.md에서 MCP 없는 상태로 바꾼 용어에는 "(WBX 트랙 B 완료 
 | D-28 ✓ | task-inbox BRIEF | 한 연결 lease·즉시 인수·epoch 입력 버림·"다시 가져오기" → 공유 연결(모든 연결이 보고 입력, 도착 순서, 크기는 최근 활동 연결, terminal당 8 연결). Heartbeat·tab 닫기 해제·"남은 연결됨이 새 연결을 막지 않음"은 유지 | WBX-D54·D55 |
 | P2-AC-34 ✓, P2-AC-35 ✓ | task-inbox BRIEF | 위와 같음. 검증 사례는 WBX-AC-32·33 | WBX-D54 |
 | "Board agent 세트" ✓, "WebSocket terminal 프로토콜" ✓, 감사 표의 `terminal_*` 행 ✓, 기술 보완 15 ✓ | task-inbox SPEC | 이 문서 SPEC s4 "트랙 D"로 대체(terminal registry, `/ws/board/{id}` v2, `terminal_takeover` 폐지, 열 때 시작) | WBX-D44~D56 |
-| §7 머리 ✓, §7.2 ✓, §7.3 ✓, §10.3 ✓ | task-inbox USAGE | 트랙 D 구현 뒤 WBX-D3가 다시 씀 | WBX-D42~D56 |
+| §7 머리 ✓, §7.2 ✓, §7.3 ✓, §10.3 ✓ | task-inbox USAGE | 트랙 D 구현 뒤 WBX-D3가 다시 씀(2026-11-02: `8cd9a12`에서 끝남) | WBX-D42~D56 |
 | 결정 2번째 항목 (3) 감사의 "인수" ✓ | ADR-0003 | 인수가 없어짐(공유 연결). 결정 자체(sandbox 없음·로그인·bind·감사)는 그대로이고 여러 agent·shell에도 같다 | WBX-D54·D58 |
-| "Board agent", "Board agent 세트 / 웹 터미널" ✓ | CONTEXT.md | 여러 agent·shell과 공유 연결로 읽는다(트랙 D 완료 전에는 현행) | WBX-D44·D45·D54 |
+| "Board agent", "Board agent 세트 / 웹 터미널" ✓ | CONTEXT.md | 여러 agent·shell과 공유 연결로 읽는다(트랙 D 완료 전에는 현행이었다. 2026-11-02: 트랙 D·E 구현 뒤 CONTEXT.md에 "작업 공간 / Board workspace", "Board terminal", "공유 연결", "프로젝트 pane widget" 용어를 더했다) | WBX-D44·D45·D54 |
 | WBX-D24 | 이 문서 | "이번 시작의 system key만" → 실행 중인 agent 각자의 이번 시작 key만 | WBX-D58 |
 
 ### 트랙 E와 Board shell이 개정하는 기존 결정(2026-10-29, r0.6)
 
-원문은 고치지 않고 각 자리에 한 줄 개정 주석(이 문서 WBX-D59~D69를 가리킴)만 달았다. 주석을 단 곳에 ✓를 붙였다. 사용 안내(USAGE)·`hub.toml` 템플릿의 현재 동작 설명은 구현 뒤 WBX-E4·WBX-D4가 고친다.
+원문은 고치지 않고 각 자리에 한 줄 개정 주석(이 문서 WBX-D59~D69를 가리킴)만 달았다. 주석을 단 곳에 ✓를 붙였다. 사용 안내(USAGE)·`hub.toml` 템플릿의 현재 동작 설명은 구현 뒤 WBX-E4·WBX-D4가 고친다. [2026-11-02: WBX-D4는 `91bce86`·`8cd9a12`, WBX-E4는 `76080c0`에서 끝났다.]
 
 | 기존 | 문서 | 개정 내용 | 근거 |
 |---|---|---|---|
@@ -390,7 +390,7 @@ CONTEXT.md에서 MCP 없는 상태로 바꾼 용어에는 "(WBX 트랙 B 완료 
 
 ## 다음 단계
 
-사용자가 이 초안을 승인하면 to-tickets 절차로 SPEC과 트랙 A/B/C ticket을 만든다. 남은 확인은 WBX-O01(Chrome)과 WBX-O02(probe)다. 동작 변경은 TDD로 하고 seam은 계획 단계에서 사용자 확인을 받는다.
+[2026-11-02 현재] 이 BRIEF는 승인됐고 트랙 A~E의 구현·문서(WBX-E4 포함)는 commit됐다. 남은 것은 실제 browser·두 기기 확인(WBX-O01·O06·O09, 사용자 S7)과 사용자가 바꿀 수 있는 결정 확인(WBX-O07·O08·O10)이다. 동작 변경은 TDD로 하고 seam은 계획 단계에서 사용자 확인을 받는다.
 
 2026-10-28(r0.3): 새 ticket WBX-A6(`/dashboard`, 뒤로 가기), WBX-B11(agent별 skill 설치 README), WBX-B12(공유 OMP 로그인 완화)는 SPEC s3·PLAN p3에 있다. 새 seam은 없다(S1·S3·S4·S5·S6·S8과 기존 backend 격리 seam을 쓴다).
 

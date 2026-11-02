@@ -52,7 +52,7 @@ G1은 실제 색상·화면·외부 terminal 차이, G3는 전달 오류·원래
 Python 중심·Linux 우선·Bash 5.x 우선과 실제 sh 지원·원본 OMP 텍스트 조작을 유지한다.
 내부 외부 multiplexer 금지는 [ADR-0001](../../adr/0001-no-external-multiplexer.md)을 따른다.
 
-Phase 2 외부 ingress/MCP/웹, 다수 worker, Windows·초기 macOS 출시, 초기 zsh adapter,
+Phase 2 외부 ingress/MCP/웹, 다수 worker, Windows·초기 macOS 출시, 초기 zsh adapter, [2026-11-02 개정: Phase 2는 이후 별도 기능으로 구현됐다(Hub·Task Inbox·Web Board). MCP는 여전히 쓰지 않는다 → [ADR-0006](../../adr/0006-rest-skill-single-external-contact.md). 웹의 manager·worker·host pane 보기·입력은 Hub 중계로 제공된다 → [web-board-ux BRIEF](../web-board-ux/BRIEF.md) WBX-D59~D67.]
 inline image 필수 호환, worktree 전용 자동 관리·삭제, 다음 실험의 병렬 개발 보장,
 외부 editor 쓰기 차단은 제외한다. 관리된 shell은 같은 사용자 권한 코드의 고의적 내부 함수
 변조/event 위조를 막는 보안 경계가 아니다. 비호환 hook/trap와 일반 입력·job 경합 보류는 필수다.
@@ -162,7 +162,7 @@ CW-09/15가 소유한다. Native approval을 우회하는 mutable tool wrapper�
 | Paused | manager/worker 새 자동 모델 작업·60초 점검/pending 결과 설명 보류. 로그/process 관측과 기존 host 실험 유지. 직접 조사·수정·rollback·agent 수동 지시는 자동 재개가 아님 |
 | Resume/cancel | 명시적 사용자 재개 뒤 실제 상태·권한 대조; old requests/commands replay 금지. Cancel은 기록/worktree/결과 파일 삭제가 아님 |
 | Run | 접수→전송→수락→supervisor/실험 시작→주 프로그램 반환→전체 후손 종료 또는 unknown→입력 반환→부모 control 복귀→worker 1차 판단→manager 2차 확인. Exit 0만으로 실험 성공 아님. Unknown이면 NEEDS_REVIEW |
-| Worker 지시 | 실행·관측·보고. 종료 확인 뒤 사전 기준에 따라 로그·결과 파일의 출처·내용·미확인을 제시하고 성공·실패·판단 보류를 1차 판단. 수정 필요 보고 뒤 해당 지시 종료. 같은 Task retry 이력은 유지하고 다시 맡기려면 새 manager 지시 |
+| Worker 지시 | 실행·관측·보고. 종료 확인 뒤 사전 기준에 따라 로그·결과 파일의 출처·내용·미확인을 제시하고 성공·실패·판단 보류를 1차 판단. 수정 필요 보고 뒤 해당 지시 종료. 같은 Task retry 이력은 유지하고 다시 맡기려면 새 manager 지시 | [2026-11-02 개정: worker의 `edit`·`write` 도구는 빠졌다. 파일·스크립트는 manager가 만들고 고치며 worker는 Task의 `commands`만 실행한다 → [manager-worker-roles BRIEF](../manager-worker-roles/BRIEF.md) MWR-D07.]
 | 복구/명세 | Manager가 worker 근거를 승인 완료 조건에 대조해 2차 확인. 실패 복구 기본 3회, 최초/정상 개선 제외. 승인 범위 안에서 실제 종료 확인 뒤 수정·새 worker 지시·재실행; 해결 불가·범위 밖·한도 도달 시 자동 재시도 중단과 근거·시도·남은 문제 보고. Commit/revision/이름 변경으로 초기화 금지. 새 revision은 다음 run, 현재 적용 지시는 종료 확인 뒤 수정·재실행. 즉시 제한은 현재에도 적용 |
 | 중단/강제 종료 | 요청과 실제 종료 구분. 실제 종료 전 소스/설정 수정·재실행 금지. 강제 종료는 승인 범위와 확인된 대상에만 허용; 대상 불명 시 보류 |
 | 점검 | 활성 run의 60초 tick, busy 최신 한 건, 마지막 실제 점검·지연·usage 미확인 표시. 무출력만으로 hang 아님. 종료 event 즉시 기록/표시, pause 중 새 모델 결과 설명 없음 |
@@ -175,7 +175,7 @@ CW-09/15가 소유한다. Native approval을 우회하는 mutable tool wrapper�
 - CW-02: 현재 pyte/curses의 유효 근거를 출발점으로 사용한다. 필요하면 기존 제약 안의 renderer
   후보를 비교한다. Textual/libvterm/CFFI 채택을 계획만으로 확정하지 않는다.
 - CW-03/07: G2의 입력 반환·signal·subreaper 최소 합성 판별과 production shell adapter를 분리한다. Linux PTY/job/subreaper 관측은
-  OS adapter 경계로 두고 startup Bash→sh 선택 이후 같은 부모 shell을 유지한다. 실험 실행 단위는 별도 interpreter/executable이다.
+  OS adapter 경계로 두고 startup Bash→sh 선택 이후 같은 부모 shell을 유지한다. 실험 실행 단위는 별도 interpreter/executable이다. [2026-11-02 개정: Bash host shell은 `$HOME/.bashrc`를 읽고 rc가 정한 PS1(사용자 prompt)을 유지한다. sh(dash)는 그대로다 → [host-shell-bashrc BRIEF](../host-shell-bashrc/BRIEF.md) HSB-D01~D08.]
 - CW-04/08: mode별 extension 검증과 durable mailbox 통합을 분리한다. Python에 세 번째 판단 agent나
   provider credential 저장소를 만들지 않는다. UDS/framed control은 현재 후보의 출발점이다.
 - CW-05: 최소 backend/frontend 수명 분리, timer·metadata/approval port, versioned control 계약과
@@ -208,7 +208,7 @@ p2.6 최종 gate는 local 부품 gate가 모두 통과했음에도 `passed: fals
   - data dir은 CLI·환경 변수·XDG state 순으로 정하고 권한은 0700이다.
   - bridge extension을 주입한 OMP launcher를 제공한다. 두 OMP는 사용자 주변 설정(skill, context 파일, rules, 자동 발견 extension·MCP·memory)에서 격리하고 인증·provider·모델 설정만 쓴다([C-D59](DECISIONS.md#C-D59)). 두 OMP는 Workbench 전용 OMP 홈(config root·agent dir를 data dir 아래에 두고 인증 저장소만 사용자 것을 symlink로 공유)을 쓰고 사용자 `~/.omp`에 기록하지 않는다([C-D64](DECISIONS.md#C-D64)). 종료된 OMP pane은 UI 요청(Enter)으로 새 OMP 세션을 시작한다([C-D62](DECISIONS.md#C-D62)).
   - backend가 `PersistentShell`을 소유한다.
-  - UDS 위의 versioned framed `ui_v1`을 둔다. 다룰 메시지는 attach/detach/snapshot, `DisplayChunk` stream, input/paste/resize, focus·입력 owner, 인수·handoff, 자동화 상태, 전체 종료, `confirm_boot`이다.
+  - UDS 위의 versioned framed `ui_v1`을 둔다. 다룰 메시지는 attach/detach/snapshot, `DisplayChunk` stream, input/paste/resize, focus·입력 owner, 인수·handoff, 자동화 상태, 전체 종료, `confirm_boot`이다. [2026-11-02 개정: 같은 pane에 TUI가 붙어 있는 동안 Hub의 웹 연결도 ui_v1 공유 attach(추가 attach·화면 fan-out·크기 판정)로 함께 보고 입력한다. `VERSION`은 1 그대로이고 바뀜은 덧붙이기뿐이며 기존 TUI의 `attached_elsewhere`는 그대로다 → [web-board-ux BRIEF](../web-board-ux/BRIEF.md) WBX-D59·D61·D65·D66.]
   - 종료된 host shell은 UI 요청(Enter)으로 새 persistent shell을 시작하고, 사용자는 확인을 거쳐 host shell을 강제 종료할 수 있다([C-D63](DECISIONS.md#C-D63)).
   - 기존 v1/ports_v2는 바꾸지 않는다.
 - **CW-06 세 영역 UI:** `ui_v1` client다. pane 안 드래그 선택·clipboard 복사(OSC 52)와 종료된 OMP pane 재시작 조작을 제공한다([C-D62](DECISIONS.md#C-D62)). UI 종료는 detach이며 세 PTY를 종료하지 않는다. 기존 `terminal_g1`의 `PtySession` 직접 소유는 제품 경로에서 쓰지 않는다.

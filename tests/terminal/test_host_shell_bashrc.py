@@ -388,6 +388,18 @@ class FallbackTests(BashrcCase):
                 self.assert_fallback(reason)
                 self.pane.close()
 
+    def test_rc_that_execs_falls_back_at_once_every_time(self):
+        """An rc that execs another program at once may do so before Workbench ever sees the shell's own exe
+        (the forked child goes from Python's exe straight to the new program): still "exec", never the bound."""
+        for attempt in range(10):
+            with self.subTest(attempt=attempt):
+                self.start("exec sh\n")
+                state = self.pane.shell_state()["user_rc"]
+                self.assertLess(self.startup_seconds, 5.0, state)
+                self.assertEqual(state["state"], "fallback", state)
+                self.assertIn("exec", state["reason"])
+                self.pane.close()
+
     def test_rc_that_blocks_falls_back_within_the_bound(self):
         for name, rc in (("read", "export RCVAR=x\nread -r answer\n"), ("sleep", "export RCVAR=x\nsleep 60\n")):
             with self.subTest(name):

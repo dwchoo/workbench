@@ -315,7 +315,8 @@ def _user_rc_problem(t, seconds, on_note=None):
     """
     deadline = time.monotonic() + seconds
     shell = os.path.realpath(t.choice.executable)
-    exec_seen = False  # the forked child shows Python's exe until its own execve
+    forked = _own_exe()  # the pty.fork child shows this process's exe until its own execve
+    exec_seen = False  # the shell's own exe was observed
     while True:
         t._drain(0.03)
         try:
@@ -347,10 +348,20 @@ def _user_rc_problem(t, seconds, on_note=None):
             return "셸이 ~/.bashrc 안에서 종료됨(exit 등)"
         if exe == shell:
             exec_seen = True
-        elif exec_seen and exe is not None:
+        elif exe is not None and (exec_seen or (forked is not None and exe != forked)):
+            # An rc that execs at once can do so before the shell's own exe is ever sampled: any exe that is
+            # neither the shell nor the not-yet-exec'd fork is a replaced shell.
             return f"셸이 다른 프로그램({os.path.basename(exe)})으로 exec됨"
         if time.monotonic() >= deadline:
             return f"{seconds:g}초 안에 끝나지 않음(입력 대기·느린 초기화 등)"
+
+
+def _own_exe():
+    """This process's executable (what a child shows between fork and its execve), or None."""
+    try:
+        return os.path.realpath(os.readlink("/proc/self/exe"))
+    except OSError:
+        return None
 
 
 def _manual_parent_verified(t):

@@ -115,7 +115,10 @@ export function settle(id, rect, widgets) {
 }
 
 // ---- browser storage (WBX-D50: layout, panel and narrow choice live in this browser only) ----------------------
-const ID_PATTERN = /^[as]-[0-9a-z]{1,62}$/; // a Board terminal id; also keeps "__proto__" and friends out of the maps
+// A Board terminal id, or a project pane id (<lower-case canonical project UUID>:<manager|worker|host>, WBX-E3); also
+// keeps "__proto__" and friends out of the maps.
+const ID_PATTERN = /^(?:[as]-[0-9a-z]{1,62}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(?:manager|worker|host))$/;
+const PANE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(?:manager|worker|host)$/;
 
 export function browserStorage(win) {
   try {
@@ -212,9 +215,14 @@ export function saveNarrow(storage, id) {
 // the list in display order (agents first). `created`: ids made from this browser (shown at once). Rules: nothing
 // stored -> all placed and visible; stored -> an id that is gone is dropped, a new one is hidden (the layout is not
 // disturbed), one made here is placed and shown. Visible entries never overlap in the result.
-export function reconcile(stored, terminals, created = []) {
-  const ids = terminals.map((terminal) => terminal.id);
-  if (stored === null || stored === undefined) return autoPlace(ids);
+// `paneIds` (WBX-E3): the project pane ids that exist. A stored entry of one of them is kept like a terminal's, one of
+// a project that is gone is dropped, and a pane widget is never added here: only the owner adds one (addPane).
+// `paneIds` null: the project list is not known (the Hub could not read its registry): every stored pane entry stays.
+export function reconcile(stored, terminals, created = [], paneIds = []) {
+  const terminalIds = terminals.map((terminal) => terminal.id);
+  if (stored === null || stored === undefined) return autoPlace(terminalIds);
+  const known = paneIds === null ? Object.keys(stored).filter((id) => PANE_PATTERN.test(id)) : paneIds;
+  const ids = [...terminalIds, ...known.filter((id) => Object.hasOwn(stored, id) && !terminalIds.includes(id))];
   const madeHere = new Set(created);
   const placed = {};
   const keep = {};
@@ -261,9 +269,21 @@ export function setRect(widgets, id, rect) {
   return widgets[id] ? { ...widgets, [id]: { ...rectOf(rect), visible: widgets[id].visible } } : widgets;
 }
 
-// "배치 초기화": the automatic placement of the terminals there are now.
-export function resetLayout(terminals) {
-  return autoPlace(terminals.map((terminal) => terminal.id));
+// "배치 초기화": the automatic placement of the terminals there are now, then the pane widgets in `keep` (the ones
+// that were shown).
+export function resetLayout(terminals, keep = []) {
+  return autoPlace([...terminals.map((terminal) => terminal.id), ...keep]);
+}
+
+// The owner added a project pane widget (WBX-E3): {widgets, focus}. A new one gets a free place and is shown; a hidden
+// one is shown; a shown one only asks to be focused. Anything but a pane id changes nothing.
+export function addPane(widgets, id) {
+  if (!PANE_PATTERN.test(id)) return { widgets, focus: false };
+  const entry = widgets[id];
+  if (entry && entry.visible) return { widgets, focus: true };
+  if (entry) return { widgets: showWidget(widgets, id), focus: false };
+  const rect = findSpot(obstacles(widgets));
+  return { widgets: { ...widgets, [id]: { ...rect, visible: true } }, focus: false };
 }
 
 // ---- narrow screen (WBX-D51) ----------------------------------------------------------------------------------

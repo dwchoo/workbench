@@ -137,6 +137,16 @@ class PageStructureTests(BoardPageCase):
         response, _ = await self.page()
         self.assertRegex(response.body_text, r'<noscript>[^<]*<[^>]*>이 화면은 JavaScript가 필요합니다')
 
+    async def test_panel_has_a_project_group_the_script_fills_from_the_projects_list(self):
+        # WBX-E3: the server draws no project name or pane: GET /api/board `projects` does (names are text there)
+        response, dom = await self.page()
+        self.assertIn('ul', [t for t, attrs in dom.elements if attrs.get('id') == 'board-projects'])
+        self.assertIn('프로젝트', dom.body_text)
+        self.assertIsNotNone(dom.by_id('board-projects-note'))
+        self.assertLess(response.body_text.index('id="board-projects"'), response.body_text.index('id="board-reset-layout"'))
+        self.assertLess(response.body_text.index('id="board-projects"'), response.body_text.index('id="board-workspace"'))
+        self.assertEqual(self.board.started, [])
+
     async def test_panel_has_the_rows_buttons_limit_form_and_toggle_the_script_binds_to(self):
         _, dom = await self.page()
         toggle = dom.by_id('board-panel-toggle')
@@ -221,14 +231,14 @@ class PageStructureTests(BoardPageCase):
     async def test_own_assets_and_xterm_assets_are_served_with_a_javascript_type_and_no_external_url(self):
         for path, kind in (('/static/board.js', 'javascript'), ('/static/board-state.js', 'javascript'),
                            ('/static/board-layout.js', 'javascript'), ('/static/board-panel.js', 'javascript'),
-                           ('/static/style-nonce.js', 'javascript'),
+                           ('/static/board-pane.js', 'javascript'), ('/static/style-nonce.js', 'javascript'),
                            ('/static/vendor/xterm/xterm.js', 'javascript'),
                            ('/static/vendor/xterm/addon-fit.js', 'javascript'),
                            ('/static/board.css', 'css'), ('/static/vendor/xterm/xterm.css', 'css')):
             response = await self.get(path)
             self.assertEqual(response.status, 200, path)
             self.assertIn(kind, response.headers['Content-Type'], path)
-        for name in ('board.js', 'board-state.js', 'board-layout.js', 'board-panel.js', 'style-nonce.js', 'board.css'):
+        for name in ('board.js', 'board-state.js', 'board-layout.js', 'board-panel.js', 'board-pane.js', 'style-nonce.js', 'board.css'):
             text = (STATIC / name).read_text()
             self.assertEqual(re.findall(r'https?://', text), [], name)
             self.assertNotIn('eval(', text, name)
@@ -381,7 +391,7 @@ class ScriptSourceTests(unittest.TestCase):
     """Static reads of the page scripts (seam S5). A terminal name is the owner's text: it must reach the DOM through
     ``textContent`` only (AC-38); no library, CDN or dynamic code (WBX-D52)."""
 
-    FILES = ('board.js', 'board-layout.js', 'board-panel.js', 'board-state.js')
+    FILES = ('board.js', 'board-layout.js', 'board-panel.js', 'board-pane.js', 'board-state.js')
 
     def code(self, name: str) -> str:
         return re.sub(r'(?m)^\s*//.*$|(?<=\s)//[^\n]*$', '', (STATIC / name).read_text(encoding='utf-8'))

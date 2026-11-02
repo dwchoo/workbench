@@ -139,6 +139,8 @@ async def get_project(request: web.Request) -> web.Response:
     elif row.get("power") in UNCONTROLLABLE_TEXT:
         body.append(render.tag("p", UNCONTROLLABLE_TEXT[row["power"]], class_="notice", role="status"))
     body.append(review_mode_form(request, project_id, mode))
+    # WBX-E3: the Board page reads this fragment (the server never sees it) and opens the project's three pane widgets
+    body.append(render.tag("p", render.tag("a", "작업 공간에서 열기", href=f"/board#open={quote(project_id, safe='')}")))
     body.append(render.tag("p", render.tag("a", "이 프로젝트의 요청", href=f"/requests?project={quote(project_id, safe='')}")))
     body.append(render.tag("p", render.tag("a", "프로젝트 상태", href=render.HOME_PATH)))
     return frame(request, cells["이름"], render.html_join(body))

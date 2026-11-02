@@ -165,6 +165,7 @@ export function createApi({ fetch, csrf }) {
     remove: (id) => terminal(id, "delete", { confirm: true }),
     rename: (id, name) => terminal(id, "rename", { name }),
     setOptions: (body) => call("POST", "/api/board/options", body),
+    pane: (id, action, body) => call("POST", `/api/board/panes/${encodeURIComponent(id)}/${action}`, body), // project panes (WBX-E3)
   };
 }
 
@@ -221,7 +222,8 @@ export function settlePending(pending, terminals) {
 
 // The widget's × : a running or starting agent is stopped, a shell is closed (WBX-D56 (2)); an agent that is not
 // running (nothing to stop) is hidden in this browser only, like 숨기기 (orchestrator decision 2026-11-01).
-export const closeAction = (view) => (view.kind !== "agent" ? "close" : RUNNING.has(view.state) ? "stop" : "hide");
+// A project pane widget (WBX-E3) is only ever hidden: × touches no pane and no process.
+export const closeAction = (view) => (view.kind === "pane" ? "hide" : view.kind !== "agent" ? "close" : RUNNING.has(view.state) ? "stop" : "hide");
 
 // ---- widget texts ----------------------------------------------------------------------------------------------
 export function othersText(count) {

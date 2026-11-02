@@ -368,3 +368,60 @@ test("wanted: wide shows the visible widgets; narrow shows only the chosen termi
   assert.deepEqual(L.wantedIds({ widgets, narrow: true, chosen: null }), []);
   assert.deepEqual(L.wantedIds({ widgets, narrow: true, chosen: "gone" }), []);
 });
+
+// ---- WBX-E3: project pane widgets in the layout (SPEC s5 "화면": pane id keys, 맞추기, 자동 배치에 넣지 않음) -----------------
+const PA = "0b1f6c1e-2f4a-4c38-9a54-3f1c2d7e8a90";
+const PB = "7c2d9f10-1111-4222-8333-444455556666";
+
+test("a stored layout keeps pane ids (a lower-case canonical project UUID and manager|worker|host) and drops look-alikes", () => {
+  const text = stored({ [`${PA}:host`]: E(0, 0, 6, 10), [`${PA}:other`]: E(6, 0, 6, 10), [`${PA.toUpperCase()}:host`]: E(0, 10, 6, 10),
+    [`${PA}`]: E(6, 10, 6, 10), "a-1": E(0, 20, 6, 10) });
+  assert.deepEqual(Object.keys(L.parseLayout(text)), [`${PA}:host`, "a-1"]);
+  assert.deepEqual(L.parseLayout(stored({ [`${PA}:host`]: E(0, 0, 6, 10) }))[`${PA}:host`], E(0, 0, 6, 10));
+});
+
+test("reconcile keeps a stored pane entry whose project is listed, drops one whose project is gone, and never adds one itself", () => {
+  const saved = { "a-1": E(0, 0, 6, 10), [`${PA}:host`]: E(6, 0, 6, 10), [`${PB}:worker`]: E(0, 10, 6, 10, false) };
+  const widgets = L.reconcile(saved, [T("a-1")], [], [`${PA}:manager`, `${PA}:worker`, `${PA}:host`]);
+  assert.deepEqual(widgets, { "a-1": E(0, 0, 6, 10), [`${PA}:host`]: E(6, 0, 6, 10) });
+  assert.deepEqual(L.reconcile(saved, [T("a-1")]), { "a-1": E(0, 0, 6, 10) }, "no project known: no pane entry survives");
+  const none = L.reconcile(null, [T("a-1")], [], [`${PA}:host`]);
+  assert.deepEqual(Object.keys(none), ["a-1"], "an automatic layout holds Board terminals only");
+  const overlap = L.reconcile({ "a-1": E(0, 0, 6, 10), [`${PA}:host`]: E(0, 0, 6, 10) }, [T("a-1")], [], [`${PA}:host`]);
+  assert.equal(L.overlaps(overlap["a-1"], overlap[`${PA}:host`]), false, "a pane widget never overlaps a visible terminal");
+});
+
+test("addPane places a new pane widget in a free spot and shows it; a hidden one is shown; a shown one is only to be focused", () => {
+  const widgets = { "a-1": E(0, 0, 6, 10) };
+  const added = L.addPane(widgets, `${PA}:manager`);
+  assert.equal(added.focus, false);
+  assert.deepEqual(added.widgets[`${PA}:manager`], E(6, 0, 6, 10));
+  assert.deepEqual(added.widgets["a-1"], widgets["a-1"]);
+  assert.equal(Object.keys(widgets).length, 1, "the input is not changed");
+  const hidden = L.addPane({ ...added.widgets, [`${PA}:manager`]: E(6, 0, 6, 10, false) }, `${PA}:manager`);
+  assert.deepEqual([hidden.focus, hidden.widgets[`${PA}:manager`].visible], [false, true]);
+  const shown = L.addPane(added.widgets, `${PA}:manager`);
+  assert.equal(shown.focus, true);
+  assert.deepEqual(shown.widgets, added.widgets);
+  assert.deepEqual(L.addPane(widgets, "a-9"), { widgets, focus: false }, "only a pane id is added");
+  const crowded = L.addPane({ "a-1": E(0, 0, 12, 10) }, `${PA}:host`);
+  assert.equal(L.overlaps(crowded.widgets[`${PA}:host`], crowded.widgets["a-1"]), false);
+});
+
+test("resetLayout keeps the pane widgets that were shown, placed after the terminals", () => {
+  assert.deepEqual(L.resetLayout([T("a-1")], [`${PA}:host`]), L.autoPlace(["a-1", `${PA}:host`]));
+  assert.deepEqual(L.resetLayout([T("a-1")]), L.autoPlace(["a-1"]));
+});
+
+test("pickNarrow also keeps a chosen pane widget when it is among the ids given", () => {
+  const list = [T("a-1"), T("s-1"), { id: `${PA}:host`, kind: "pane" }];
+  assert.equal(L.pickNarrow(list, `${PA}:host`), `${PA}:host`);
+  assert.equal(L.pickNarrow(list, `${PB}:host`), "a-1");
+  assert.deepEqual(L.wantedIds({ widgets: { [`${PA}:host`]: E(0, 0, 6, 10) }, narrow: true, chosen: `${PA}:host` }), [`${PA}:host`]);
+});
+
+test("reconcile with the pane ids unknown (null: the project list could not be read) keeps every stored pane entry; [] prunes them", () => {
+  const saved = { "a-1": E(0, 0, 6, 10), [`${PA}:host`]: E(6, 0, 6, 10), [`${PB}:worker`]: E(0, 10, 6, 10, false) };
+  assert.deepEqual(L.reconcile(saved, [T("a-1")], [], null), saved);
+  assert.deepEqual(L.reconcile(saved, [T("a-1")], [], []), { "a-1": E(0, 0, 6, 10) }, "a successful empty list: the projects are really gone");
+});

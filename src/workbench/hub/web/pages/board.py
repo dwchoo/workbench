@@ -1,9 +1,10 @@
 """The Board page (TI-18; web-board-ux SPEC s4 "트랙 D", WBX-D2 workspace).
 
 ``GET /board`` is server-rendered HTML but only a frame: the management panel (``aside.board-panel``: agent and shell
-lists, create buttons, layout reset, limit form), the empty grid workspace (``section.board-workspace``) and the
+lists, the "프로젝트" group for the WB project pane widgets, create buttons, layout reset, limit form), the empty grid workspace (``section.board-workspace``) and the
 confirm ``<dialog>``. No terminal, name or state is rendered here: the page script (``/static/board.js`` with the
-pure modules ``board-layout.js``, ``board-panel.js`` and the protocol v2 state machine ``board-state.js``; module
+pure modules ``board-layout.js``, ``board-panel.js``, ``board-pane.js`` (project pane widgets, web-board-ux SPEC s5
+"화면", WBX-E3) and the protocol v2 state machine ``board-state.js``; module
 scripts, no inline script) takes the list from ``GET /api/board``, asks ``POST /api/board/open`` for the visible
 widgets and opens one ``/ws/board/{terminal id}`` per visible widget. Names reach the DOM through ``textContent`` only.
 The CSRF token and this response's CSP style nonce (:func:`..middleware.style_nonce`, set on xterm's ``<style>``
@@ -76,6 +77,9 @@ def panel_markup() -> render.Markup:
         render.tag("button", "저장", type="submit", class_="btn btn-sm"),
         render.tag("p", "", id="board-options-error", class_="error", role="alert", hidden=True)]),
         id="board-options", class_="panel-limits", novalidate=True)
+    projects = render.tag("section", render.html_join([
+        render.tag("h2", "프로젝트"), render.tag("ul", "", id="board-projects", class_="panel-list"),
+        render.tag("p", "", id="board-projects-note", class_="panel-note")]))
     layout = render.tag("section", render.html_join([
         render.tag("h2", "배치"),
         render.tag("button", "배치 초기화", type="button", id="board-reset-layout", class_="btn btn-sm"),
@@ -83,7 +87,7 @@ def panel_markup() -> render.Markup:
     return render.tag("aside", render.html_join([
         section("Board agent", "board-agents", "board-new-agent", "새 Board agent", "board-agent-note"),
         section("Shell", "board-shells", "board-new-shell", "새 shell", "board-shell-note"),
-        layout, render.tag("section", render.html_join([render.tag("h2", "한도"), limits]))]),
+        projects, layout, render.tag("section", render.html_join([render.tag("h2", "한도"), limits]))]),
         id="board-panel", class_="board-panel", aria_label="Board 목록")
 
 

@@ -26,6 +26,11 @@
 .rename-input { width: 100%; padding: 0.25rem 0.4rem; }
 .row-error { margin: 0; color: var(--danger); font-size: 0.8rem; font-weight: 600; }
 .dot-warn { background: var(--warn-bd); }
+/* project panes (WBX-E3): the panel's 프로젝트 group, a pane widget's tool row, note and cover link */
+.project-group { gap: 0.35rem; }
+.pane-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; min-width: 0; }
+.pane-name { font-weight: 600; overflow-wrap: anywhere; }
+.pane-state { color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; }
 
 /* the grid: 12 columns, 2.5rem rows, 0.5rem gaps (board-layout.js holds the same numbers in cells) */
 .board-workspace { position: relative; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: 2.5rem; gap: 0.5rem; min-height: 24rem; padding: 0.5rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-lg); min-width: 0; }
@@ -40,6 +45,15 @@
 .widget-others { color: var(--accent); font-size: 0.8rem; white-space: nowrap; }
 .widget-status { margin-left: auto; color: var(--muted); font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .widget-hide, .widget-close { flex: none; }
+.widget-size { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+.widget-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.35rem; padding: 0.2rem 0.4rem; background: var(--surface); border-bottom: 1px solid var(--border); min-width: 0; }
+.widget-note { flex: 1 1 8rem; min-width: 0; font-size: 0.8rem; overflow-wrap: anywhere; color: var(--muted); }
+.widget-note[data-kind="error"], .widget-note[data-kind="unknown"] { color: var(--danger); font-weight: 600; }
+.widget-note[data-kind="ok"] { color: var(--accent); }
+.pane-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.cover-link { text-decoration: none; }
+.fit-letterbox .widget-body { background: color-mix(in srgb, var(--term-bg) 70%, var(--surface-2)); }
+.fit-letterbox .widget-term .xterm, .fit-scroll .widget-term .xterm { outline: 1px dashed var(--border-strong); outline-offset: -1px; }
 .widget-body { position: relative; flex: 1 1 auto; min-height: 0; background: var(--term-bg); overflow: hidden; }
 .widget-scroll { position: absolute; inset: 0; overflow: auto; }
 .widget-term .xterm { padding: 0.25rem; } /* on .xterm, not the host: fit() subtracts the padding of .xterm only */
@@ -61,6 +75,7 @@ dialog.board-confirm p { margin: 0 0 0.8rem; overflow-wrap: anywhere; }
   .widget-name { max-width: 100%; }
   .widget-status { flex-basis: 100%; margin-left: 0; }
   .widget-hide { display: none; }
+  .widget-tools { flex-wrap: wrap; }
   .widget-handle, .drop-preview, .workspace-floor { display: none; }
 }
 /* xterm's helper textarea takes the IME input; xterm sets its width to the composition's while composing. base.css's

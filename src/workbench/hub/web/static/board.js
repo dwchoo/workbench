@@ -2,12 +2,15 @@
 // widgets, one xterm.js terminal and one /ws/board/{id} (protocol v2) per visible widget.
 // This file is DOM, fetch, socket and pointer glue only. The rules live in pure, node-tested modules: the protocol in
 // board-state.js, the grid, storage and reconcile logic in board-layout.js, the panel rows, API calls, confirm rule
-// and widget texts in board-panel.js. Names and states reach the DOM through textContent only (AC-38). Widget
+// and widget texts in board-panel.js, and the project pane widgets (WBX-E3: ids, buttons, the Ctrl-d double press,
+// covers, the panel's project group, #open=) in board-pane.js. Names and states reach the DOM through textContent
+// only (AC-38). Widget
 // positions are written with CSSOM (style.setProperty): no inline <style>, no style attribute markup, no inline
 // script, no library, no external URL.
 import { initialState, step, describe, terminalKey, selectionText } from "./board-state.js";
 import * as Layout from "./board-layout.js";
 import * as Panel from "./board-panel.js";
+import * as Pane from "./board-pane.js";
 import { installStyleNonce } from "./style-nonce.js";
 
 const NOTICES = {
@@ -16,6 +19,8 @@ const NOTICES = {
   bad_resize: "화면 크기를 적용하지 못했습니다",
   too_many_clients: "연결 수 한도(8개)를 넘었습니다",
 };
+const NOTE_MS = 6000; // a pane widget's note (refusal, action result) stays this long
+const NOTICE_RESULT_MS = 20000; // the final result of 명령 중지 stays longer
 const FLOOR_ROWS = 4; // free rows kept under the lowest widget so there is room to drop into
 
 const byId = (id) => document.getElementById(id);
@@ -54,6 +59,9 @@ function main() {
   const panelEl = byId("board-panel");
 
   let terminals = []; // the Hub's list (agents first), kept fresh by the poll, WebSocket state messages and actions
+  let projects = []; // the registered projects with their three pane views (GET /api/board `projects`, WBX-E3)
+  let paneIndex = new Map(); // pane id -> pane view, from `projects`
+  let projectsKnown = false; // a list has been read; `projects: null` (the Hub could not read its registry) is not one
   let options = null;
   const savedLayout = Layout.loadLayout(storage); // this browser's layout from an earlier visit, or null
   let widgets = savedLayout || {}; // the layout: {id: {x, y, w, h, visible}}
@@ -95,10 +103,34 @@ function main() {
   function toLogin() { location.href = "/login"; }
 
   // ---- the terminal list ----------------------------------------------------------------------------------------
-  const viewOf = (id) => terminals.find((terminal) => terminal.id === id) || null;
+  const viewOf = (id) => terminals.find((terminal) => terminal.id === id) || paneIndex.get(id) || null;
+
+  function setProjects(list) {
+    if (Array.isArray(list)) { // null or absent (an unreadable registry, an older Hub): the last list stays, nothing is pruned
+      projects = list;
+      projectsKnown = true;
+    }
+    paneIndex = new Map(projects.flatMap((project) => (project.panes || []).map((view) => [view.id, view])));
+  }
+
+  // The layout against the Hub's lists: Board terminals and the project panes that exist (board-layout.js reconcile).
+  // The pane ids that exist; null while no list was read: the stored pane entries of this browser then stay as they are.
+  const paneIdList = () => (projectsKnown ? [...paneIndex.keys()] : null);
+  const reconcileWidgets = (stored, created = []) => Layout.reconcile(stored, terminals, created, paneIdList());
+  // Every id a narrow screen may choose: the Board terminals and the pane widgets this browser has.
+  const narrowChoices = () => [...terminals, ...[...paneIndex.values()].filter((view) => widgets[view.id])];
 
   function noteView(view) {
     if (!view || !view.id) return;
+    if (view.kind === "pane") {
+      const project = projects.find((item) => item.project_id === view.project_id);
+      const at = project ? project.panes.findIndex((item) => item.id === view.id) : -1;
+      if (at < 0) return;
+      project.panes[at] = { ...project.panes[at], ...view };
+      paneIndex.set(view.id, project.panes[at]);
+      renderAll();
+      return;
+    }
     const index = terminals.findIndex((terminal) => terminal.id === view.id);
     if (index < 0) return;
     terminals[index] = { ...terminals[index], ...view };
@@ -122,9 +154,10 @@ function main() {
       terminals = json.terminals || [];
     }
     options = json.options || options;
+    setProjects(json.projects);
     settleActions();
-    widgets = Layout.reconcile(useStored ? widgets : null, terminals, created);
-    chosen = Layout.pickNarrow(terminals, chosen);
+    widgets = reconcileWidgets(useStored ? widgets : null, created);
+    chosen = Layout.pickNarrow(narrowChoices(), chosen);
     sync();
   }
 
@@ -171,16 +204,35 @@ function main() {
     const status = h("span", { class: "widget-status" });
     const hide = h("button", { class: "btn btn-sm widget-hide", text: "숨기기", attrs: { type: "button" } });
     const close = h("button", { class: "btn btn-sm widget-close", text: "×", attrs: { type: "button" } });
-    const bar = h("div", { class: "widget-bar" }, dot, name, others, status, hide, close);
+    const paneId = Pane.parsePaneId(view.id);
+    const size = paneId ? h("span", { class: "widget-size" }) : null;
+    const bar = h("div", { class: "widget-bar" }, dot, name, others, size, status, hide, close);
+    // A project pane widget (WBX-E3): a row with the note (Ctrl-d notice, refusals, results) and the action buttons.
+    const note = paneId ? h("span", { class: "widget-note", attrs: { role: "status" } }) : null;
+    const paneButtons = new Map();
+    let tools = null;
+    if (paneId) {
+      tools = h("div", { class: "widget-tools" }, note);
+      for (const spec of Pane.buttonsFor(view)) {
+        const control = h("button", { class: spec.danger ? "btn btn-sm btn-danger pane-btn" : "btn btn-sm pane-btn", text: spec.label,
+          attrs: { type: "button", "data-action": spec.action } });
+        control.disabled = true;
+        control.addEventListener("click", () => runPane(view.id, spec.action));
+        paneButtons.set(spec.action, control);
+        tools.append(control);
+      }
+    }
     const host = h("div", { class: "widget-term" });
     const scroller = h("div", { class: "widget-scroll" }, host);
     const coverText = h("p", { class: "cover-text" });
     const coverAction = h("button", { class: "btn", attrs: { type: "button" } });
-    const cover = h("div", { class: "widget-cover" }, coverText, coverAction);
+    const coverLink = h("a", { class: "btn cover-link" });
+    coverLink.hidden = true;
+    const cover = h("div", { class: "widget-cover" }, coverText, coverAction, coverLink);
     cover.hidden = true;
     const body = h("div", { class: "widget-body" }, scroller, cover);
     const handle = h("div", { class: "widget-handle", attrs: { "aria-hidden": "true" } });
-    const el = h("div", { class: "board-widget", attrs: { "data-terminal": view.id, role: "group" } }, bar, body, handle);
+    const el = h("div", { class: "board-widget", attrs: { "data-terminal": view.id, role: "group" } }, bar, tools, body, handle);
     workspace.insertBefore(el, floor);
 
     // scrollOnUserInput: typing or a paste returns to the bottom; output never moves a scrolled-up view.
@@ -192,6 +244,7 @@ function main() {
     term.loadAddon(fit);
     term.open(host);
     const rec = { id: view.id, el, bar, body, host, term, fit, dot, name, others, status, hide, close, cover, coverText, coverAction,
+      coverLink, size, note, paneButtons, pane: paneId ? paneId.pane : null, input: Pane.newInput(), noteText: "",
       handle, socket: null, timers: {}, lastSize: null, state: initialState({ csrf, terminal: view.id }), coverKey: "" };
     live.set(view.id, rec);
     // Copy works without a connection (scrollback stays readable); typing needs one (disableStdin).
@@ -204,12 +257,15 @@ function main() {
       }
       return false; // "native": the browser's paste event reaches xterm's own paste handler
     });
-    term.onData((data) => dispatch(rec, { type: "input", bytes: encoder.encode(data) }));
-    term.onBinary((data) => dispatch(rec, { type: "input", bytes: Uint8Array.from(data, (c) => c.charCodeAt(0) & 255) }));
+    term.onData((data) => typed(rec, encoder.encode(data)));
+    term.onBinary((data) => typed(rec, Uint8Array.from(data, (c) => c.charCodeAt(0) & 255)));
     el.addEventListener("pointerdown", () => focusWidget(rec));
     el.addEventListener("focusin", () => markFocus(rec));
+    el.addEventListener("focusout", (event) => { // leaving the widget drops a held Ctrl-d (WBX-D61)
+      if (!event.relatedTarget || !el.contains(event.relatedTarget)) cancelHeld(rec);
+    });
     hide.addEventListener("click", () => setVisible(rec.id, false));
-    close.addEventListener("click", () => {
+    close.addEventListener("click", () => { // a pane widget's × only hides it (no request, no dialog)
       const action = Panel.closeAction(viewOf(rec.id) || view);
       if (action === "hide") setVisible(rec.id, false);
       else runTerminal(action, rec.id);
@@ -248,6 +304,45 @@ function main() {
     placeAll();
     renderAll();
     pump();
+  }
+
+  // ---- a pane widget's note, typed input and Ctrl-d (WBX-D61) --------------------------------------------------
+  function setNote(rec, text, ms = NOTE_MS, kind = "info") {
+    if (!rec.note) return;
+    rec.noteText = text;
+    rec.note.textContent = text;
+    rec.note.dataset.kind = kind;
+    clearTimeout(rec.timers.note);
+    if (text !== "" && ms > 0) rec.timers.note = setTimeout(() => { if (rec.noteText === text) setNote(rec, "", 0); }, ms);
+  }
+
+  function clearCtrlDNote(rec) {
+    if (rec.noteText === Pane.CTRL_D_NOTICE) setNote(rec, "", 0);
+  }
+
+  // The held Ctrl-d is dropped: another widget got the focus, or the 2 s window ended.
+  function cancelHeld(rec) {
+    if (rec.pane === null) return;
+    const result = Pane.cancelInput(rec.input);
+    rec.input = result.state;
+    clearTimeout(rec.timers.ctrld);
+    if (result.clearNotice) clearCtrlDNote(rec);
+  }
+
+  // Typed or pasted bytes of a widget. A manager or worker widget holds the first Ctrl-d (board-pane.js); a Board
+  // terminal and a host widget send as typed.
+  function typed(rec, bytes) {
+    let out = bytes;
+    if (rec.pane !== null) {
+      const result = Pane.filterInput(rec.input, rec.pane, bytes, Date.now());
+      rec.input = result.state;
+      out = result.send;
+      clearTimeout(rec.timers.ctrld);
+      if (result.state.held !== null) rec.timers.ctrld = setTimeout(() => cancelHeld(rec), Pane.CTRL_D_CONFIRM_MS);
+      if (result.notice) setNote(rec, result.notice, Pane.CTRL_D_CONFIRM_MS, "info");
+      else if (result.clearNotice) clearCtrlDNote(rec);
+    }
+    if (out.length > 0) dispatch(rec, { type: "input", bytes: out });
   }
 
   // ---- sockets and the protocol state machine ---------------------------------------------------------------------
@@ -320,6 +415,12 @@ function main() {
         rec.timers[effect.name] = setTimeout(() => dispatch(rec, { type: "timer", name: effect.name }), effect.ms);
         break;
       case "clear_timer": clearTimeout(rec.timers[effect.name]); break;
+      case "input_refused": setNote(rec, Pane.refusedText(effect), NOTE_MS, "error"); break; // a pane did not take input
+      case "pane_notice": {
+        const outcome = Pane.stopNotice(effect.message);
+        if (outcome) setNote(rec, outcome.text, NOTICE_RESULT_MS, outcome.kind);
+        break;
+      }
       case "notice": {
         const view = viewOf(rec.id);
         const text = NOTICES[effect.reason] || `서버 오류: ${effect.reason}`;
@@ -395,31 +496,60 @@ function main() {
   // ---- drawing -----------------------------------------------------------------------------------------------------
   const DOT_CLASS = { on: "dot-on", warn: "dot-warn", error: "dot-error", off: "" };
 
+  function applyCover(rec, cover) {
+    const key = cover ? `${cover.action}|${cover.text}|${cover.label}|${cover.href || ""}` : "";
+    if (key === rec.coverKey) return;
+    rec.coverKey = key;
+    rec.cover.hidden = cover === null;
+    if (cover === null) return;
+    const link = cover.action === "link"; // a pane without a screen: the message and the project page link (WBX-D64)
+    rec.coverText.textContent = cover.text;
+    rec.coverAction.textContent = cover.label || "";
+    rec.coverAction.hidden = cover.action === null || link;
+    rec.coverLink.hidden = !link;
+    if (link) {
+      rec.coverLink.textContent = cover.label;
+      rec.coverLink.setAttribute("href", cover.href);
+    }
+    rec.cover.dataset.action = cover.action || "";
+  }
+
   function renderWidget(rec) {
     const view = viewOf(rec.id);
     const desc = describe(rec.state);
     rec.term.options.disableStdin = !desc.canInput;
     if (!view) return;
+    if (view.kind === "pane") {
+      renderPane(rec, view, desc);
+      return;
+    }
     rec.name.textContent = view.name;
     rec.dot.className = `dot ${DOT_CLASS[Panel.rowModel(view, { narrow, widgets, chosen }).dot]}`.trim();
     rec.others.textContent = Panel.othersText(desc.others);
     const connection = desc.connection && rec.state.phase !== "attached" ? ` · ${desc.connection}` : "";
     rec.status.textContent = `${Panel.stateText(view, pendingOf(rec.id))}${connection}`;
-    const cover = Panel.overlayFor(view, desc, pendingOf(rec.id));
-    const key = cover ? `${cover.action}|${cover.text}|${cover.label}` : "";
-    if (key !== rec.coverKey) {
-      rec.coverKey = key;
-      rec.cover.hidden = cover === null;
-      if (cover) {
-        rec.coverText.textContent = cover.text;
-        rec.coverAction.textContent = cover.label || "";
-        rec.coverAction.hidden = cover.action === null;
-        rec.cover.dataset.action = cover.action || "";
-      }
-    }
+    applyCover(rec, Panel.overlayFor(view, desc, pendingOf(rec.id)));
     const closeLabel = { stop: "중지", close: "닫기", hide: "숨기기" }[Panel.closeAction(view)];
     rec.close.setAttribute("aria-label", `${view.name} ${closeLabel}`);
     rec.close.disabled = view.busy === true || pending.has(rec.id);
+  }
+
+  // A project pane widget (WBX-E3): title, state, TUI size note, cover, buttons by the view's `actions`.
+  function renderPane(rec, view, desc) {
+    const title = Pane.paneTitle(view);
+    rec.name.textContent = title;
+    rec.dot.className = `dot ${DOT_CLASS[Pane.dotOf(view)]}`.trim();
+    rec.others.textContent = Panel.othersText(desc.others);
+    const connection = desc.connection && rec.state.phase !== "attached" ? ` · ${desc.connection}` : "";
+    rec.status.textContent = `${Pane.stateText(view, pendingOf(rec.id))}${connection}`;
+    rec.size.textContent = Pane.sizeNote(view);
+    const fit = Pane.sizeFit(rec.state.serverSize || view.size, rec.lastSize);
+    rec.el.classList.toggle("fit-letterbox", fit === "letterbox");
+    rec.el.classList.toggle("fit-scroll", fit === "scroll");
+    applyCover(rec, Pane.coverFor(view, desc));
+    for (const spec of Pane.buttonsFor(view, pendingOf(rec.id))) rec.paneButtons.get(spec.action).disabled = !spec.enabled;
+    rec.close.setAttribute("aria-label", `${title} 숨기기`);
+    rec.close.disabled = false; // × only hides (no request): never busy
   }
 
   function onCover(rec) {
@@ -528,6 +658,7 @@ function main() {
       const editing = renaming !== null && renaming.drawn === true && items.some((terminal) => terminal.id === renaming.id);
       if (!editing) list.replaceChildren(...items.map(panelRow));
     }
+    renderProjects();
     const limits = Panel.limitModel(options, terminals);
     for (const [kind, button, note] of [["agent", "board-new-agent", "board-agent-note"], ["shell", "board-new-shell", "board-shell-note"]]) {
       byId(button).disabled = limits[kind].full;
@@ -539,6 +670,48 @@ function main() {
       if (document.activeElement !== agentInput) agentInput.value = String(options.agent_limit);
       if (document.activeElement !== shellInput) shellInput.value = String(options.shell_limit);
     }
+  }
+
+  // ---- the panel's "프로젝트" group (WBX-D64): per project the add buttons, and this browser's pane widgets -------------
+  function projectGroup(group, rows) {
+    const li = h("li", { class: "panel-row project-group" });
+    li.dataset.project = group.projectId;
+    li.append(h("div", { class: "panel-row-top" }, h("span", { class: `dot ${DOT_CLASS[group.dot]}`.trim() }),
+      h("span", { class: "panel-name", text: group.name }), h("span", { class: "panel-state", text: group.powerText })));
+    const adds = h("div", { class: "panel-actions" });
+    for (const add of group.adds) {
+      const control = rowButton(add.label, () => addPaneWidget(add.id), { aria: add.aria });
+      control.dataset.add = add.id;
+      adds.append(control);
+    }
+    li.append(adds);
+    for (const row of rows) {
+      const line = h("div", { class: "pane-row" });
+      line.dataset.pane = row.id;
+      line.append(h("span", { class: `dot ${DOT_CLASS[row.dot]}`.trim() }), h("span", { class: "pane-name", text: row.name }),
+        h("span", { class: "pane-state", text: row.stateText }),
+        rowButton(row.toggle.label, () => onToggle({ id: row.id }, row.toggle.kind), { disabled: row.toggle.disabled, aria: `${row.name} ${row.toggle.label}` }));
+      li.append(line);
+    }
+    return li;
+  }
+
+  function renderProjects() {
+    const paneRows = Pane.paneRows(projects, { widgets, narrow, chosen });
+    byId("board-projects").replaceChildren(...Pane.projectGroups(projects, { widgets }).map(
+      (group) => projectGroup(group, paneRows.filter((row) => row.id.startsWith(`${group.projectId}:`)))));
+    byId("board-projects-note").textContent = projects.length === 0 ? "등록된 프로젝트가 없습니다" : "이 브라우저의 배치에만 더해집니다";
+  }
+
+  // An add button: a new widget is placed and shown, a hidden one is shown, a shown one gets the focus. Nothing is
+  // sent to the Hub (the layout is this browser's own, WBX-D50).
+  function addPaneWidget(id) {
+    widgets = Layout.addPane(widgets, id).widgets;
+    saveLayout();
+    if (narrow) { chosen = id; Layout.saveNarrow(storage, chosen); setPanel(false, false); }
+    sync();
+    const rec = live.get(id);
+    if (rec) focusWidget(rec);
   }
 
   function onToggle(view, kind) {
@@ -577,6 +750,28 @@ function main() {
     refresh();
   }
 
+  // A pane widget's button (WBX-D62): 명령 중지 and 강제 종료 ask first; the answer, a refusal or the unknown outcome of
+  // a 504 goes to the widget's note; the final result of 명령 중지 arrives as a WebSocket notice.
+  async function runPane(id, action) {
+    const view = viewOf(id);
+    if (!view || pending.has(id)) return;
+    const plan = Pane.actionPlan(action, view);
+    if (plan === null) return;
+    if (plan.confirm !== null && !(await askConfirm(plan.confirm))) return;
+    pending.set(id, { action, accepted: false });
+    renderAll();
+    const result = await api.pane(id, action, plan.body);
+    pending.delete(id);
+    if (result.unauthorized) { toLogin(); return; }
+    const outcome = Pane.actionOutcome(action, result);
+    const rec = live.get(id);
+    if (rec) setNote(rec, outcome.text, outcome.kind === "pending" ? NOTICE_RESULT_MS : NOTE_MS, outcome.kind);
+    else if (!result.ok) showNotice(`${view.name}: ${outcome.text}`);
+    if (result.ok && result.json && result.json.pane) noteView(result.json.pane);
+    renderAll();
+    refresh();
+  }
+
   async function create(kind) {
     const result = await (kind === "agent" ? api.createAgent() : api.createShell());
     if (result.unauthorized) { toLogin(); return; }
@@ -584,7 +779,7 @@ function main() {
     const view = result.json.terminal;
     const at = kind === "agent" ? terminals.filter((terminal) => terminal.kind === "agent").length : terminals.length;
     terminals = [...terminals.slice(0, at), view, ...terminals.slice(at)];
-    widgets = Layout.reconcile(widgets, terminals, [view.id]); // made here: placed and shown (WBX-D56 (5))
+    widgets = reconcileWidgets(widgets, [view.id]); // made here: placed and shown (WBX-D56 (5))
     if (narrow) { chosen = view.id; Layout.saveNarrow(storage, chosen); setPanel(false, false); }
     saveLayout();
     sync();
@@ -593,7 +788,7 @@ function main() {
   byId("board-new-agent").addEventListener("click", () => create("agent"));
   byId("board-new-shell").addEventListener("click", () => create("shell"));
   byId("board-reset-layout").addEventListener("click", () => {
-    widgets = Layout.resetLayout(terminals);
+    widgets = Layout.resetLayout(terminals, Layout.visibleIds(widgets).filter(Pane.isPaneId)); // the shown pane widgets stay
     saveLayout();
     sync();
   });
@@ -614,7 +809,10 @@ function main() {
 
   // ---- focus (WBX-D53): the clicked widget has the highlighted border and the keyboard; no shortcuts ---------------
   function markFocus(rec) {
-    for (const other of live.values()) other.el.classList.toggle("is-focused", other === rec);
+    for (const other of live.values()) {
+      other.el.classList.toggle("is-focused", other === rec);
+      if (other !== rec) cancelHeld(other); // the focus moved: a held Ctrl-d is dropped (WBX-D61)
+    }
   }
   function focusWidget(rec) {
     markFocus(rec);
@@ -746,7 +944,7 @@ function main() {
     const now = Layout.isNarrow(globalThis);
     if (now === narrow) return;
     narrow = now;
-    chosen = Layout.pickNarrow(terminals, chosen);
+    chosen = Layout.pickNarrow(narrowChoices(), chosen);
     if (narrow) setPanel(false, false);
     else setPanel(Layout.loadPanel(storage) === "open", false);
     sync();
@@ -774,8 +972,13 @@ function main() {
     }
     // What would be visible now: asked of the Hub first (it starts a not started agent among them and makes this
     // run's first shell), and only then drawn and connected, so no widget shows "시작 전" for a moment.
-    const preview = Layout.reconcile(useStored ? widgets : null, first.json.terminals || []);
-    const wanted = narrow ? [Layout.pickNarrow(first.json.terminals || [], chosen)].filter(Boolean) : Layout.visibleIds(preview);
+    setProjects(first.json.projects);
+    const fragment = Pane.openRequest(globalThis.location.hash, projects);
+    if (fragment !== null) selectProject(fragment, first.json.terminals || []);
+    const preview = Layout.reconcile(useStored ? widgets : null, first.json.terminals || [], [], paneIdList());
+    const choices = [...(first.json.terminals || []), ...[...paneIndex.values()].filter((item) => preview[item.id])];
+    // Only Board terminals are opened by the Hub; a project pane widget connects by itself (its own WebSocket).
+    const wanted = (narrow ? [Layout.pickNarrow(choices, chosen)].filter(Boolean) : Layout.visibleIds(preview)).filter((id) => !Pane.isPaneId(id));
     const opened = await api.open(wanted);
     if (opened.unauthorized) { toLogin(); return; }
     if (opened.ok) {
@@ -786,7 +989,37 @@ function main() {
       showNotice(Panel.errorText(opened));
       adopt(first.json);
     }
+    if (fragment !== null) finishFragment(fragment);
     schedulePoll();
   }
+
+  // ---- /board#open=<project id> (the project page's link, WBX-D64): the project's three widgets, manager focused -----
+  // The selection is applied to the layout (and the narrow choice) first and drawn afterwards, so on first open no
+  // widget is made only to be disposed again (xterm throws when a terminal is disposed before it rendered).
+  function selectProject(projectId, terminalList) {
+    let base = Layout.reconcile(useStored ? widgets : null, terminalList, [], paneIdList()); // what adopt() will make of it
+    for (const id of Pane.paneIds(projectId)) base = Layout.addPane(base, id).widgets;
+    widgets = base;
+    saveLayout();
+    if (narrow) { chosen = `${projectId}:manager`; Layout.saveNarrow(storage, chosen); setPanel(false, false); }
+  }
+
+  function finishFragment(projectId) {
+    const rec = live.get(`${projectId}:manager`);
+    if (rec) focusWidget(rec);
+    const history = globalThis.history;
+    if (history && typeof history.replaceState === "function") {
+      history.replaceState(null, "", `${globalThis.location.pathname}${globalThis.location.search}`); // the fragment is used up
+    }
+  }
+
+  function openFromFragment() { // a fragment set after the first open (the page is already drawn)
+    const projectId = Pane.openRequest(globalThis.location.hash, projects);
+    if (projectId === null) return;
+    selectProject(projectId, terminals);
+    sync();
+    finishFragment(projectId);
+  }
+  window.addEventListener("hashchange", openFromFragment);
   boot();
 }

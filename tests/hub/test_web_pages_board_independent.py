@@ -43,7 +43,7 @@ from test_web_pages_board import BoardPageCase, Dom  # noqa: E402
 from test_web_requests_hub import Browser  # noqa: E402
 
 STATIC = REPO / 'src/workbench/hub/web/static'
-BOARD_FILES = ('board.js', 'board-layout.js', 'board-panel.js', 'board-state.js', 'style-nonce.js')
+BOARD_FILES = ('board.js', 'board-layout.js', 'board-panel.js', 'board-pane.js', 'board-state.js', 'style-nonce.js')
 CHROME = shutil.which('google-chrome')
 
 

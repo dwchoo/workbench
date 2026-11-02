@@ -748,12 +748,14 @@ class PaneHub:
 
     # --- the panel list ------------------------------------------------------------------------------
 
-    async def projects(self) -> list[dict]:
+    async def projects(self) -> list[dict] | None:
         """``GET /api/board`` ``projects``: every registered project in registry order with its three pane views;
-        never connects to a backend (``power`` is the Hub list's value; a pane without a relay reads from it)."""
+        never connects to a backend (``power`` is the Hub list's value; a pane without a relay reads from it).
+        None: the registry could not be read (``[]`` means no project is registered; a page prunes its stored pane
+        widgets only for a list)."""
         entries = await self.read()
         if entries is None:
-            return []
+            return None
         powers: dict[str, str] = {}
         if self.power is not None:
             try:

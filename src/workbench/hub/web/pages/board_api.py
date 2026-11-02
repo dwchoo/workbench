@@ -247,11 +247,14 @@ def routes(board: Callable[[], object | None], panes: Callable[[], object | None
     async def get_board(current, request, body):
         options = current.options()
         hub = panes()
+        found = await hub.projects() if hub is not None else []
+        # ``projects: null`` + ``projects_error``: the registry could not be read (not "no projects": WBX-E3)
+        more = {"projects_error": "registry_unreadable"} if found is None else {}
         return reply({"board": current.board_view(),
                       "options": {**options, "agent_range": list(registry.AGENT_RANGE),
                                   "shell_range": list(registry.SHELL_RANGE)},
                       "terminals": current.views(),
-                      "projects": await hub.projects() if hub is not None else []})
+                      "projects": found, **more})
 
     async def post_open(current, request, body):
         visible = body.get("visible", [])

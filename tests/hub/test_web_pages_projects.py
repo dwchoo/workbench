@@ -255,6 +255,25 @@ class ProjectPageTests(ProjectsCase):
         await self.open(self.a, power='on')
         self.assertEqual((self.list_calls, self.one_calls), ([False], []))
 
+    async def test_the_project_page_links_to_the_workspace_with_the_open_fragment(self):
+        # WBX-E3: "작업 공간에서 열기" -> /board#open=<project id>; the fragment is read by the page script only
+        for power in ('on', 'off'):
+            with self.subTest(power=power):
+                response, page = await self.open(self.a, power=power)
+                self.assertIn(f'/board#open={self.a}', page.links())
+                self.assertIn('작업 공간에서 열기', response.body_text)
+
+    async def test_the_workspace_link_quotes_the_project_id(self):
+        self.rows = [hub_row('alpha', 'a b&c=d', power='on')]
+        _, page = await self.page('/projects/a%20b%26c%3Dd')
+        self.assertIn('/board#open=a%20b%26c%3Dd', page.links())
+
+    async def test_an_unknown_project_has_no_workspace_link(self):
+        self.rows = []
+        response, page = await self.page(f'/projects/{self.a}')
+        self.assertEqual(response.status, 404)
+        self.assertEqual([href for href in page.links() if '#open=' in href], [])
+
     async def test_the_requests_link_quotes_the_project_id(self):
         self.rows = [hub_row('alpha', 'a b&c=d', power='on')]
         _, page = await self.page('/projects/a%20b%26c%3Dd')

@@ -11,7 +11,8 @@
 //         (a layout change of this widget only, never a server `size`), pagehide, pageshow {persisted}, release.
 // Effects: open {conn}, close {conn, code}, send {message}, send_binary {bytes}, write {payload}, reset_terminal,
 //          server_size {rows, cols} (draw at the terminal's size: letterbox or scroll when it is not ours), gone,
-//          set_timer {name, ms}, clear_timer {name}, notice {reason}.
+//          set_timer {name, ms}, clear_timer {name}, notice {reason}; a project pane (WBX-E3) adds input_refused
+//          {reason, detail} and pane_notice {message}, and its `reset` message is a reset_terminal.
 export const PROTOCOL_VERSION = 2;
 export const PONG_LIMIT_MS = 20000;
 export const DEFAULT_HEARTBEAT_MS = 10000;
@@ -258,6 +259,12 @@ function onMessage(state, message) {
     }
     case "state":
       return { state: { ...state, view: message.terminal || state.view }, effects: [] };
+    case "reset": // a project pane's output starts over (pane restart, new backend, re-attach): clear, then the bytes
+      return state.phase === "attached" ? { state, effects: [{ type: "reset_terminal" }] } : NONE(state);
+    case "input_refused": // a project pane did not take the typed input (SPEC s5): the widget tells why
+      return { state, effects: [{ type: "input_refused", reason: message.reason, detail: message.detail }] };
+    case "notice": // e.g. the final result of 명령 중지 (board-pane.js stopNotice)
+      return { state, effects: [{ type: "pane_notice", message }] };
     case "gone":
       return { state: { ...state, phase: "gone" }, effects: [...CLEAR_HEARTBEAT, { type: "gone" }] };
     case "refused":

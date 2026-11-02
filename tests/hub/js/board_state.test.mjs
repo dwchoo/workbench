@@ -423,3 +423,45 @@ test("channelLabel matches the shared fixture table (also run against the Python
   assert.ok(table.length >= 10);
   for (const { info, label } of table) assert.equal(board.channelLabel(info), label, JSON.stringify(info));
 });
+
+// ---- WBX-E3: a project pane's extra v2 messages (SPEC s5 "WebSocket endpoint": reset, input_refused, notice, size) --
+const PANE_VIEW = { id: "0b1f6c1e-2f4a-4c38-9a54-3f1c2d7e8a90:host", kind: "pane", pane: "host", state: "running", size: [30, 100], ui_attached: true, actions: [], clients: 1, busy: false };
+const PANE_ATTACHED = { t: "attached", v: 2, terminal: PANE_VIEW, size: [30, 100], clients: 1, heartbeat: 10 };
+
+test("a pane's `reset` clears the xterm and nothing else (the bytes that follow start from the beginning)", () => {
+  const tab = boot();
+  attach(tab, PANE_ATTACHED);
+  const effects = tab.send({ type: "message", conn: 1, message: { t: "reset" } });
+  assert.deepEqual(effects, [{ type: "reset_terminal" }]);
+  assert.equal(tab.state.phase, "attached");
+  const out = tab.send({ type: "data", conn: 1, bytes: Uint8Array.of(104, 105) });
+  assert.deepEqual(effect(out, "write").payload, Uint8Array.of(104, 105), "output after a reset is written as usual");
+  const idle = boot();
+  assert.deepEqual(idle.send({ type: "message", conn: 1, message: { t: "reset" } }), [], "a socket that is not attached ignores it");
+});
+
+test("`input_refused` and a stop `notice` reach the widget as effects carrying the Hub's message", () => {
+  const tab = boot();
+  attach(tab, PANE_ATTACHED);
+  const refused = { t: "input_refused", reason: "input_owner_manager", detail: "host terminal의 입력 주인이 manager입니다." };
+  assert.deepEqual(tab.send({ type: "message", conn: 1, message: refused }), [{ type: "input_refused", reason: "input_owner_manager", detail: refused.detail }]);
+  const notice = { t: "notice", action: "stop", command_id: "c-1", stop: { status: "exited", exit_code: 130 } };
+  assert.deepEqual(tab.send({ type: "message", conn: 1, message: notice }), [{ type: "pane_notice", message: notice }]);
+  assert.deepEqual(tab.send({ type: "message", conn: 2, message: refused }), [], "an older socket's message is ignored");
+});
+
+test("a pane's `size` (the TUI owns it) is drawn at and never answered with a resize; only the widget's own layout resizes", () => {
+  const tab = boot();
+  attach(tab, PANE_ATTACHED);
+  const effects = tab.send({ type: "message", conn: 1, message: { t: "size", rows: 40, cols: 132 } });
+  assert.deepEqual(effects, [{ type: "server_size", rows: 40, cols: 132 }]);
+  assert.equal(effectsOf(effects, "send").length + effectsOf(effects, "set_timer").length, 0);
+  assert.equal(tab.state.pendingSize, null);
+  const own = tab.send({ type: "resize", rows: 20, cols: 60 });
+  assert.deepEqual(effect(own, "set_timer"), { type: "set_timer", name: "resize", ms: 150 });
+  const view = board.describe(tab.state);
+  assert.equal(view.view.kind, "pane");
+  const state = tab.send({ type: "message", conn: 1, message: { t: "state", terminal: { ...PANE_VIEW, ui_attached: false, actions: ["restart"] } } });
+  assert.deepEqual(state, []);
+  assert.equal(board.describe(tab.state).view.ui_attached, false);
+});

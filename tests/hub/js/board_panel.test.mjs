@@ -434,3 +434,35 @@ test("the widget's × on an agent that is not running hides it (this browser onl
   assert.equal(P.closeAction(view({ state: "starting" })), "stop");
   assert.equal(P.closeAction(view({ kind: "shell", state: "exited" })), "close", "a shell's × always closes it");
 });
+
+// ---- WBX-E3: pane actions go to /api/board/panes/{id}/{action} with the CSRF header --------------------------------
+test("a pane action is a same-origin POST to /api/board/panes/<encoded pane id>/<action> with the body it is given", async () => {
+  const { fetch, calls } = mockFetch({ body: { ok: true } });
+  const api = P.createApi({ fetch, csrf: "tok" });
+  const id = "0b1f6c1e-2f4a-4c38-9a54-3f1c2d7e8a90:host";
+  await api.pane(id, "stop", { confirm: true, command_id: "c-1" });
+  await api.pane(id, "handoff", {});
+  assert.deepEqual(calls.map((call) => [call.method, call.path, call.body]), [
+    ["POST", "/api/board/panes/0b1f6c1e-2f4a-4c38-9a54-3f1c2d7e8a90%3Ahost/stop", { confirm: true, command_id: "c-1" }],
+    ["POST", "/api/board/panes/0b1f6c1e-2f4a-4c38-9a54-3f1c2d7e8a90%3Ahost/handoff", {}],
+  ]);
+  for (const call of calls) {
+    assert.equal(call.options.credentials, "same-origin");
+    assert.equal(call.headers["X-CSRF-Token"], "tok");
+    assert.equal(call.headers["Content-Type"], "application/json");
+  }
+});
+
+test("the 409 backend_refused answer keeps the backend's reason for the widget's text", async () => {
+  const { fetch } = mockFetch({ status: 409, body: { ok: false, reason: "backend_refused", detail: "거절", backend_reason: "pane_alive" } });
+  const result = await P.createApi({ fetch, csrf: "t" }).pane("p:host", "restart", {});
+  assert.equal(result.reason, "backend_refused");
+  assert.equal(result.json.backend_reason, "pane_alive");
+});
+
+test("WBX-E3: the × of a project pane widget only hides it, whatever the pane's state", () => {
+  for (const state of ["running", "off", "exited", "idle"]) {
+    assert.equal(P.closeAction({ id: "u:host", kind: "pane", state }), "hide", state);
+  }
+  assert.equal(P.closeAction(view({ state: "running" })), "stop", "an agent is unchanged");
+});

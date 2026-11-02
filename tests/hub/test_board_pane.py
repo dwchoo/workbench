@@ -921,6 +921,25 @@ class ProjectsListTests(PaneHubCase):
         self.assertEqual([(view['state'], view['clients']) for view in views],
                          [('running', 0), ('running', 0), ('running', 1)])
 
+    async def test_an_unreadable_registry_is_projects_null_with_a_reason_never_an_empty_list(self):
+        # WBX-E3 (orchestrator 2026-11-02): [] means "really no projects"; the page prunes its stored pane widgets only
+        # for a successful list, so a transient read failure must be told apart
+        _root, project_id = self.project('alpha', on=False)
+        self.start_hub()
+        registry = self.box.hub_state / 'registry.json'
+        good = registry.read_text()
+        try:
+            registry.write_text('{ not json')
+            status, reply = await self.api('GET', '/api/board', csrf=False)
+            self.assertEqual(status, 200, reply)
+            self.assertIsNone(reply['projects'])
+            self.assertEqual(reply['projects_error'], 'registry_unreadable')
+        finally:
+            registry.write_text(good)
+        status, reply = await self.api('GET', '/api/board', csrf=False)
+        self.assertEqual([item['project_id'] for item in reply['projects']], [project_id])
+        self.assertNotIn('projects_error', reply)
+
 
 if __name__ == '__main__':
     unittest.main()

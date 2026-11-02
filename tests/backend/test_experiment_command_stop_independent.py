@@ -953,7 +953,22 @@ class BackendFixture(RestartWorkerFixture):
         return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
     def child(self):
-        return identity_with_child(self.backend.shell.shell)["child"]["pid"]
+        return self.running_identity()["child"]["pid"]
+
+    def running_identity(self):
+        """The run identity once its exec is confirmed (phase ``running``). The child is listed from
+        CHILD_PREPARED on, before it is the verified foreground: a Ctrl+C in that window is not a run
+        interrupt (CS-07) and on a loaded host the window is wide enough to hit."""
+        shell = self.backend.shell.shell
+        found = []
+
+        def running():
+            identity = shell.run_identity()
+            if identity and identity.get("child") and identity.get("phase") == "running":
+                found.append(identity)
+            return bool(found)
+        self.wait(running, "the experiment child to run (exec confirmed)", 30)
+        return found[-1]
 
 
 class BackendStopTests(BackendFixture):
@@ -1007,7 +1022,7 @@ class BackendCtrlCTests(BackendFixture):
 
     def test_a_user_ctrl_c_on_an_experiment_is_journaled_with_the_run_id_not_the_shell_request_id(self):
         task_id, run_id = self.start_experiment()
-        identity = identity_with_child(self.backend.shell.shell)
+        identity = self.running_identity()
         child = identity["child"]["pid"]
         self.assertNotEqual(identity["request_id"], run_id)
         self.assertIsNone(self.backend.admit(PaneId.HOST_SHELL, b"\x03", "input"))

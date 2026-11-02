@@ -14,10 +14,12 @@ the test's docstring says what v1 expected.
 
 Seams: the real ``create_app`` (real ``hub.sqlite3`` sessions and audit, session/Origin middleware) on a loopback
 port with a real ``BoardSet`` whose terminals (agent-1 and one shell, both started in the set-up) are a recorder PTY
-command (raw mode: every byte its terminal delivers goes to a per-terminal file, then it echoes ``<bytes>``);
+command (raw mode: every byte its terminal delivers goes to a per-terminal file, then it echoes ``<input;>`` for each
+``;``-ended input in what it read, so PTY reads that coalesce under load never merge two echoes);
 ``support.tcp_proxy`` for the half-open and cut cases; one real ``wb _hub --foreground`` for the Hub-stop close. The
-Board WebSockets get a shortened heartbeat (0.5 s x 2 + 0.25 s = 1.25 s of silence); the shipped 10 s interval is
-covered by the worker's real-Hub case.
+Board WebSockets are quiet by default (30 s heartbeat: a silent Python client of a test that is not about the heartbeat
+must not be timed out when the host is loaded); the heartbeat cases get a shortened one (0.5 s x 2 + 0.25 s = 1.25 s
+of silence) and the shipped 10 s interval is covered by the worker's real-Hub case.
 
 Hygiene: loopback only, temp HOME/XDG, every PTY process of a test is checked gone (pid + start ticks) at the end.
 """
@@ -71,8 +73,12 @@ RECORDER = textwrap.dedent('''\
             for _ in range(int(data[5:].split(b";")[0])):
                 os.write(1, chunk)
             os.write(1, b"flood-done;")
-        else:
-            os.write(1, b"<" + data + b">")
+        else:  # one echo per ";"-ended input, however the PTY reads coalesce under load
+            parts = data.split(b";")
+            for part in parts[:-1]:
+                os.write(1, b"<" + part + b";>")
+            if parts[-1]:
+                os.write(1, b"<" + parts[-1] + b">")
     ''')
 
 
@@ -263,7 +269,8 @@ class Wire:
 
     async def wait_output(self, needle: bytes, timeout: float = 10.0) -> None:
         if not await until(lambda: needle in self.output, timeout):
-            raise AssertionError(f'{self.label}: {needle!r} not in output; tail={bytes(self.output[-200:])!r}')
+            raise AssertionError(f'{self.label}: {needle!r} not in output (close {self.close_code}); '
+                                 f'tail={bytes(self.output[-200:])!r}')
 
     async def wait_close(self, timeout: float = 10.0) -> int | None:
         if not await until(lambda: self.eof, timeout):
@@ -350,7 +357,7 @@ class RecorderLauncher:
 
 
 class Env(unittest.IsolatedAsyncioTestCase):
-    HEARTBEAT = 0.5
+    HEARTBEAT = 30.0  # quiet by default; the classes about silence set a short one
     SLACK = 0.25
     MISSES = 2
     HELLO = 1.0
@@ -736,6 +743,7 @@ class HelloTests(Env):
 # ===================================================================================================
 
 class TabCloseTests(Env):
+    HEARTBEAT = 2.0  # short enough to wait out one limit below, long enough for a silent tab on a loaded host
     async def test_release_detaches_at_once_closes_1000_and_the_terminal_keeps_running(self):
         wire, attached = await self.tab()
         await wire.wait_output(b'ready:shell;')
@@ -835,6 +843,7 @@ class BrowserKillTests(Env):
 
 
 class SilentDeathTests(Env):
+    HEARTBEAT = 0.5  # 1.25 s of silence: the subject here; the live tabs ping on it
     async def test_half_open_silence_detaches_after_two_intervals_and_slack(self):
         proxy = await self.proxy()
         wire, attached = await self.tab(proxy=proxy)
@@ -860,12 +869,18 @@ class SilentDeathTests(Env):
 
     async def test_a_connection_that_never_pings_times_out_even_while_the_server_keeps_sending(self):
         wire, attached = await self.tab()
-        await wire.send_input(b'FLOOD40;')  # the server now streams output to a silent client
-        await wire.wait_output(b'flood-done;', 10)
+        await wire.wait_output(b'ready:shell;')
+        before = len(wire.output)
+        await wire.send_input(b'FLOOD40;')  # the last client frame; the server now streams output to a silent client
         t0 = time.monotonic()
+        # The flood's own length is not the subject (on a loaded host it outlasts the limit): the silence counts
+        # from the client's last frame, whatever the server is still sending.
         self.assertTrue(await until(lambda: self.clients() == 0, self.limit + 2.0))
-        self.assertLess(time.monotonic() - t0, self.limit + 0.75)
+        elapsed = time.monotonic() - t0
+        self.assertGreaterEqual(elapsed, 2 * self.HEARTBEAT - 0.05, f'dropped too early: {elapsed:.2f}s')
+        self.assertLess(elapsed, self.limit + 0.75, f'dropped too late: {elapsed:.2f}s')
         self.assertEqual(await wire.wait_close(3), 4002)
+        self.assertGreater(len(wire.output), before, 'the server was sending to the silent client')
 
     async def test_any_client_frame_defers_the_timeout_and_silence_after_it_ends_it(self):
         wire, attached = await self.tab()
@@ -912,6 +927,7 @@ class SilentDeathTests(Env):
 # ===================================================================================================
 
 class NetworkCutTests(Env):
+    HEARTBEAT = 0.5  # 1.25 s of silence: the subject here; the live tabs ping on it
     async def test_a_cut_shorter_than_two_intervals_keeps_the_connection_and_delivers_what_was_held(self):
         proxy = await self.proxy()
         wire, attached = await self.tab(proxy=proxy)
@@ -1020,6 +1036,8 @@ class NetworkCutTests(Env):
 
 class RaceChecks(Env):
     """Concurrent hellos to one terminal. ``sessions``: the login sessions the tabs are spread over round-robin."""
+    HEARTBEAT = 2.0  # the tabs ping on it once attached; the race itself must not outlast one limit on a loaded host
+    HELLO = 10.0  # the tabs are opened one by one before the hellos race: on a loaded host that outlasts 1 s
 
     async def race(self, count: int, sessions=None):
         sessions = sessions or [self.session]
@@ -1061,7 +1079,8 @@ class RaceChecks(Env):
             self.assertIsNone(wire.close_code, wire.label)
             self.assertEqual(wire.of('taken_over'), [])
         for wire in refused:
-            self.assertEqual(wire.of('refused'), [{'t': 'refused', 'reason': 'too_many_clients', 'limit': limit}])
+            self.assertEqual(wire.of('refused'), [{'t': 'refused', 'reason': 'too_many_clients', 'limit': limit}],
+                             (wire.label, wire.close_code, wire.events))
             self.assertEqual(await wire.wait_close(3), 4429, wire.label)
         self.assertEqual(sorted(wire.of('attached')[0]['clients'] for wire in attached),
                          list(range(1, len(attached) + 1)), 'each attach saw its own count')
@@ -1072,7 +1091,8 @@ class RaceChecks(Env):
             await wire.send_input(b'T%02d;' % index)
         want = [b'<T%02d;>' % index for index in range(len(attached))]
         for wire in attached:
-            self.assertTrue(await until(lambda wire=wire: all(item in wire.output for item in want), 5), wire.label)
+            self.assertTrue(await until(lambda wire=wire: all(item in wire.output for item in want), 5),
+                            (wire.label, wire.close_code))
         self.assertEqual(sorted(self.recorded().split(b';')[:-1]), sorted(b'T%02d' % i for i in range(len(attached))))
         rows = [row[0] for row in await self.audit_has(count)]
         self.assertEqual((rows.count('terminal_attach'), rows.count('terminal_denied'), rows.count('terminal_takeover')),
@@ -1366,7 +1386,8 @@ class ResizeTests(Env):
     async def size(self, wire: Wire) -> tuple[int, int]:
         before = bytes(wire.output).count(b'size=')
         await wire.send_input(b'SIZE?')
-        await until(lambda: bytes(wire.output).count(b'size=') > before, 5)
+        self.assertTrue(await until(lambda: bytes(wire.output).count(b'size=') > before, 10),
+                        f'{wire.label}: no size answer (close {wire.close_code})')
         text = bytes(wire.output)
         found = text[text.rindex(b'size=') + 5:].split(b';')[0]
         rows, cols = found.split(b',')
@@ -1532,6 +1553,17 @@ class SendQueueTests(Env):
                 await asyncio.sleep(0.01)
                 lags.append(time.monotonic() - t0 - 0.01)
         tick = asyncio.create_task(ticker())
+
+        async def live_reader():  # the reading client is a live tab: it pings on the heartbeat as a page does
+            while running and not reader.eof:
+                await reader.send_json({'t': 'ping', 'n': 2})
+                await asyncio.sleep(self.HEARTBEAT * 0.5)
+        beat = asyncio.create_task(live_reader())
+
+        async def stop_beat():  # also when an assertion below fails first
+            beat.cancel()
+            await asyncio.gather(beat, return_exceptions=True)
+        self.addAsyncCleanup(stop_beat)
         await stuck.send_input(b'FLOOD400;')  # ~25 MiB of output toward a client that never reads
         self.assertTrue(await until(lambda: self.clients() == 1, 10), 'the overflow detaches the stuck client')
         await reader.wait_output(b'flood-done;', 30)  # the reading client got all of it

@@ -916,14 +916,28 @@ class ThrottleTests(HubCase):
         attacker = self.client(source='127.0.0.3')
         for _ in range(4):
             await self.attempt(attacker, WRONG)
-        self.assertEqual((await self.attempt(attacker, PASSWORD)).status, 429)
+        limited = await self.attempt(attacker, PASSWORD)
+        self.assertEqual(limited.status, 429)
+        # The fourth failure's wait is 1 s, shorter than a Hub stop + start on a loaded host (the restarted Hub then
+        # rightly lets the login in): fail on after each wait until the wait (f(7) = 8 s) outlasts the restart.
+        for _ in range(3):
+            time.sleep(int(limited.headers['Retry-After']) + 0.2)
+            self.assertEqual((await self.attempt(attacker, WRONG)).status, 403)
+            limited = await self.attempt(attacker, PASSWORD)
+            self.assertEqual(limited.status, 429)
+        failed_at, wait = time.monotonic(), int(limited.headers['Retry-After'])
+        self.assertGreaterEqual(wait, 7)
         self.box.stop_hub(self.hub)
         self.hub = self.box.start_hub()
         _host, port = self.box.wait_listening(self.hub.pid)
         self.port = port
         fresh = Client(port, source='127.0.0.3')
         self.clients.append(fresh)
-        self.assertEqual((await self.attempt(fresh, PASSWORD)).status, 429)
+        reply = await self.attempt(fresh, PASSWORD)
+        restart = time.monotonic() - failed_at
+        self.assertLess(restart, wait - 1, f'the restart ({restart:.1f}s) outlasted the wait; nothing to observe')
+        self.assertEqual(reply.status, 429)
+        self.assertLessEqual(int(reply.headers['Retry-After']), wait)
 
 
 

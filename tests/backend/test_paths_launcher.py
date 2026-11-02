@@ -105,8 +105,14 @@ class StartRequirementTests(unittest.TestCase):
 
     def test_missing_omp_or_extension_is_reported_before_start(self):
         shells = self.bindir("shells", bash="/usr/bin/bash")
+        # An explicit empty HOME: without it the user-bin lookup falls back to the real
+        # ~/.local/bin/omp of whoever runs the suite, and "missing" would not be missing.
+        home = self.root / "home"
+        (home / ".local/bin").mkdir(mode=0o700, parents=True)
+        (home / ".local/bin").chmod(0o700)
         with self.assertRaises(StartRequirementError) as caught:
-            launcher.build_plan({"PATH": shells})
+            launcher.build_plan({"PATH": shells, "HOME": str(home)})
+        self.assertIn(str(home / ".local/bin/omp"), str(caught.exception))
         self.assertIn("omp", str(caught.exception).casefold())
         self.assertIn("No backend was started", str(caught.exception))
         self.assertIn("wb setup", str(caught.exception))
@@ -114,8 +120,10 @@ class StartRequirementTests(unittest.TestCase):
         fake_omp.write_text("#!/bin/sh\necho omp/0.0-test\n")
         fake_omp.chmod(0o700)
         with self.assertRaises(StartRequirementError):
-            launcher.build_plan({"PATH": shells}, omp=str(fake_omp), bridge_extension=str(self.root / "none.ts"))
-        plan = launcher.build_plan({"PATH": shells, "WORKBENCH_OMP_ARGS": "--no-session --model 'a b'"},
+            launcher.build_plan({"PATH": shells, "HOME": str(home)}, omp=str(fake_omp),
+                                bridge_extension=str(self.root / "none.ts"))
+        plan = launcher.build_plan({"PATH": shells, "HOME": str(home),
+                                    "WORKBENCH_OMP_ARGS": "--no-session --model 'a b'"},
                                    omp=str(fake_omp))
         self.assertEqual(plan.omp_version, "omp/0.0-test")
         self.assertEqual(plan.omp_args, ("--no-session", "--model", "a b"))

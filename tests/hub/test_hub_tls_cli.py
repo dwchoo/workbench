@@ -369,7 +369,9 @@ class StatusLinesTests(TlsCase):
                          ['web: listening http://10.8.0.2:8780'])
 
     def test_status_says_there_is_no_board_agent_until_one_exists(self):
-        self.box.write_config('127.0.0.1', 0)
+        # web-board-ux SPEC s4 "Hub 상태" (WBX-D1): ``status.board_agent`` is null only while there is no Board
+        # (web off); with the web on, the Board set exists from Hub start and the line counts its terminals.
+        self.box.write_config('127.0.0.1', 0, enabled=False)
         hub = self.box.start_hub()
         result = self.box.cli('hub', 'status')
         self.assertEqual(result.returncode, 0, result)
@@ -377,6 +379,19 @@ class StatusLinesTests(TlsCase):
         as_json = self.box.status()
         self.assertIsNone(as_json['board_agent'])
         self.assertNotIn('board_agent: 없음', self.box.cli('hub', 'status', '--json').stdout)
+        self.box.write_config('127.0.0.1', 0)
+        reload = self.box.cli('hub', 'reload')
+        self.assertEqual(reload.returncode, 0, reload)
+        result = self.box.cli('hub', 'status')
+        self.assertEqual(result.returncode, 0, result)
+        lines = result.stdout.splitlines()
+        self.assertNotIn('  board_agent: 없음', lines)
+        board = self.box.status()['board_agent']
+        self.assertIsInstance(board, dict)
+        self.assertEqual([agent for agent in board['agents'] if agent['state'] in ('starting', 'running')], [])
+        self.assertEqual(board['shells'], [])
+        limit = board['options']['agent_limit']
+        self.assertIn(f'  board_agent: agent 0/{limit} 실행 중 · shell 0 · 연결 0', lines)
         self.box.stop_hub(hub)
 
 

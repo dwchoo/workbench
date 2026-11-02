@@ -668,6 +668,18 @@ class SendQueueTests(BoardWsCase):
         proxy.pause()  # the client reads nothing
         self.assertTrue(self.board.write(shell, b'FLOOD512;'))  # 32 MiB of output
         received = 0
+        reading = True
+
+        async def live():  # the reader is a live page: it pings on the heartbeat while the flood streams in
+            while reading:
+                await reader.send({'t': 'ping', 'n': 1})
+                await asyncio.sleep(self.heartbeat / 2)
+        beat = asyncio.create_task(live())
+
+        async def stop_beat():  # also when an assertion below fails first
+            beat.cancel()
+            await asyncio.gather(beat, return_exceptions=True)
+        self.addAsyncCleanup(stop_beat)
 
         async def read_all():
             nonlocal received
@@ -680,6 +692,7 @@ class SendQueueTests(BoardWsCase):
                     reader.output.clear()
                     reader.frames.clear()
         await asyncio.wait_for(read_all(), 60)
+        reading = False
         self.assertTrue(await self.eventually(lambda: self.board.view(shell)['clients'] == 1, 20))
         started = time.monotonic()
         async with aiohttp.ClientSession() as http:  # the Hub loop is not stuck behind the slow client

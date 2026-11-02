@@ -437,13 +437,25 @@ class FollowUpTests(SeamCase):
         self.assertTrue(wait_for(lambda: self.worker_messages()), 'the first TASK reached the worker')
         self.assertTrue(wait_for(lambda: self.flow.status_view(first['task_id']).get('run_id') is not None
                                  or self.follow_up_ready(first['task_id'])), 'the work Task started')
+        self.delivered(1)
         self.flow.inbox_call = self.hub
         return first['task_id']
+
+    probes = 0  # follow-up probes accepted (queued or dispatched): each becomes a worker message later
 
     def follow_up_ready(self, task_id: str) -> bool:
         probe = self.fixture.to_worker({'kind': 'work', 'message': 'probe', 'task_id': task_id,
                                         'spec': {'goal': 'facts', 'paths': []}})
+        if probe['status'] != 'held':
+            self.probes += 1
         return probe['status'] != 'held'
+
+    def delivered(self, messages: int) -> None:
+        """Wait until ``messages`` accepted to_worker messages and every accepted probe exist in the mailbox: a
+        message is created after to_worker answers, so a count taken earlier can still grow (later on a loaded host)."""
+        want = messages + self.probes
+        self.assertTrue(wait_for(lambda: len(self.fixture.mailbox.created) >= want, 15),
+                        f'{len(self.fixture.mailbox.created)} of {want} earlier messages delivered')
 
     def test_a_follow_up_with_a_request_is_checked_and_committed_before_its_message_is_created(self):
         task_id = self.running_task()
@@ -498,6 +510,7 @@ class FollowUpTests(SeamCase):
         task_id = first['task_id']
         self.assertTrue(wait_for(lambda: self.flow.status_view(task_id).get('run_id') is not None
                                  or self.follow_up_ready(task_id)))
+        self.delivered(1)
         other = self.reviewing('Other')
         self.service.cancel(self.owner, other)  # a closed request must not ride on a linked Task
         sent = len(self.fixture.mailbox.created)

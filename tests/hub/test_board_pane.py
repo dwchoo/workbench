@@ -763,17 +763,37 @@ class ClientLimitTests(PaneHubCase):
         reader = await self.attach(pane_id)
         seen = len(reader.events)  # the first share_attach's reset came before
         proxy.pause()
-        await reader.send_input(b"head -c 33554432 /dev/zero | tr '\\0' x; echo FLOOD-$((1+1))DONE\r")
-        tail = b''
+        # 32 MiB in 1 MiB steps, the next one asked for only once the reader has the previous one: the Hub has no
+        # output backpressure (a connection behind by more than its 4 MiB queue is closed 4003), so one 32 MiB burst
+        # would also test that this Python reader keeps up with the shell on a loaded host. The paused connection
+        # still gets all 32 MiB queued and overflows.
         received = 0
-        while b'FLOOD-2DONE' not in tail:
-            item = await reader._next(30)
-            self.assertIsNotNone(item, f'the reader closed ({reader.close_code}) after {received} bytes')
-            if isinstance(item, bytes):
-                received += len(item)
-                tail = (tail + item)[-64:]
-                reader.output.clear()
-                reader.frames.clear()
+        reading = True
+
+        async def live():  # the reader is a live page: it pings on the heartbeat (10 s)
+            while reading:
+                await reader.send({'t': 'ping', 'n': 1})
+                await asyncio.sleep(2)
+        beat = asyncio.create_task(live())
+
+        async def stop_beat():  # also when an assertion below failed first
+            beat.cancel()
+            await asyncio.gather(beat, return_exceptions=True)
+        self.addAsyncCleanup(stop_beat)
+        for step in range(32):
+            await reader.send_input(b"head -c 1048576 /dev/zero | tr '\\0' x; echo STEP-$((%d+1))-DONE\r" % step)
+            marker, tail, deadline = b'STEP-%d-DONE' % (step + 1), b'', time.monotonic() + 60
+            while marker not in tail:  # the marker may share a frame with the (long) prompt that follows it
+                self.assertLess(time.monotonic(), deadline, f'step {step}: no {marker!r}; tail={tail[-200:]!r} '
+                                f'events={[e for e in reader.events if e.get("t") != "pong"][-5:]}')
+                item = await reader._next(30)
+                self.assertIsNotNone(item, f'the reader closed ({reader.close_code}) after {received} bytes')
+                if isinstance(item, bytes):
+                    received += len(item)
+                    tail = (tail + item)[-4096:]
+                    reader.output.clear()
+                    reader.frames.clear()
+        reading = False
         self.assertGreater(received, 32 << 20)
         self.assertTrue(await self.eventually(lambda: any(event == 'pane_closed' for event, _ in self.audit()), 20))
         proxy.resume()

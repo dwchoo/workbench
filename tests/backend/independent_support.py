@@ -51,8 +51,17 @@ def start_no_attach(test, live: LiveBackend, *extra: str) -> dict:
     test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     snapshot = wait_status(live, lambda s: s["phase"] != "starting")
     live.remember(snapshot)
-    test.assertEqual(snapshot["phase"], "ready", snapshot.get("reason"))
+    test.assertEqual(snapshot["phase"], "ready", f"{snapshot.get('reason')}\n{_log_tail(live)}")
     return snapshot
+
+
+def _log_tail(live: LiveBackend, lines: int = 40) -> str:
+    """The backend log's last lines: the temp root (and the log) is gone once the test has cleaned up."""
+    try:
+        text = (live.data / "backend.log").read_text(errors="replace")
+    except OSError as exc:
+        return f"(no backend.log: {exc})"
+    return "backend.log tail:\n" + "\n".join(text.splitlines()[-lines:])
 
 
 def wait_status(live: LiveBackend, predicate, timeout: float = 20.0) -> dict:

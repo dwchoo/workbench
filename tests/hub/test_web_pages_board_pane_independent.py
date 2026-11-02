@@ -319,6 +319,11 @@ class PaneChromeTests(PaneHubCase):
         # this browser's layout survives a reload; the Hub knows nothing of it
         await page.reload()
         await page.wait_for(f"document.querySelectorAll('{PANE_WIDGETS}').length === 3", 15)
+        # Their sockets are attached before the registration goes: a handshake still in flight when it goes is answered
+        # 404 (the pane is no longer registered), which Chrome logs as a console error; that race is not this case.
+        await page.wait_for(f"[...document.querySelectorAll('{PANE_WIDGETS}')].every(e => {{ const t = "
+                            "e.querySelector('.widget-status').textContent; return t.startsWith('실행 중') && "
+                            "!t.includes('연결 중') && !t.includes('연결 없음'); })", 30, 'pane sockets attached')
         # the registration disappears: the stored entries of that project are dropped and nothing is thrown
         self.entries = [e for e in self.entries if e['project_id'] != alpha]
         self.box.register(*self.entries)

@@ -665,6 +665,12 @@ def _split_key(raw: object) -> tuple[str, str] | None:
     return key_id, secret
 
 
+def api_key_well_formed(raw: object) -> bool:
+    """``wbk_<key_id>_<secret>`` shape only (no store lookup): what :meth:`ApiKeyStore.verify` refuses as
+    ``malformed`` is False."""
+    return _split_key(raw) is not None
+
+
 def _check_scope(scope: object) -> dict:
     if isinstance(scope, dict) and set(scope) == {"all"} and scope["all"] is True:
         return {"all": True}

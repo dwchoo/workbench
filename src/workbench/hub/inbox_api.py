@@ -35,7 +35,12 @@ TOKENS_PER_KEY = 32  # live cancel tokens per key (the oldest is dropped)
 # loop's default executor that logins and session checks use; one key has at most CALLS_PER_KEY calls answered at
 # once and its further calls wait for a slot (never refused at once: no rate limit, D-41/P2-AC-19). Only a call that
 # waited BUSY_WAIT seconds without a slot is ``busy``.
+# WBX-B1 verifier finding: key checks have their own small pool (AUTH_WORKERS; ``hub.sqlite3`` is one serialized
+# connection, so more would only wait on its lock) and take no slot, so a key's 401/404/405 never waits behind
+# operations, and a stream of refused keys never queues in front of an authenticated operation. A malformed key
+# is refused on the loop without a pool.
 API_WORKERS = 8
+AUTH_WORKERS = 2
 CALLS_PER_KEY = 4
 BUSY_WAIT = 30.0
 
@@ -319,6 +324,7 @@ class InboxApi:
         self._tokens: dict[str, _CancelToken] = {}  # sha256(token) -> binding
         from .web_control import DaemonExecutor
         self.executor = DaemonExecutor(API_WORKERS, "hub-api")
+        self.auth_executor = DaemonExecutor(AUTH_WORKERS, "hub-api-auth")
         self.busy_wait = busy_wait
         # key_id -> [slots semaphore, calls holding or waiting for a slot] (loop thread only; dropped at zero)
         self._slots: dict[str, list] = {}
@@ -330,10 +336,11 @@ class InboxApi:
         """The request's verified API key principal, or None; ``system_only`` takes the system key alone."""
         services = request.app[SERVICES]
         raw = bearer_key(request)
-        if raw is None:
+        if raw is None or not auth.api_key_well_formed(raw):
             return None
         try:
-            key = await self._blocking(services.api_keys.verify, raw, float(services.clock()), system_only=system_only)
+            key = await self.auth_executor.run(functools.partial(services.api_keys.verify, raw,
+                                                                 float(services.clock()), system_only=system_only))
         except auth.ApiKeyRefused:
             return None
         if key.system and self.board_agents is not None:
@@ -366,6 +373,7 @@ class InboxApi:
     def close(self) -> None:
         """Hub stop: queued work is cancelled, running work is not waited for (daemon workers)."""
         self.executor.shutdown(wait=False, cancel_futures=True)
+        self.auth_executor.shutdown(wait=False, cancel_futures=True)
 
     # -- operations -------------------------------------------------------------------------
     async def _blocking(self, function, *args, **kwargs):

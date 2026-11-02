@@ -35,6 +35,18 @@
 
 남은 것: 복사 버튼(WBX-AC-06) 보고 없음, 자동 갱신 없는 화면 사이 뒤로 가기의 명시 기록, skill 설치(미룸). `CHECK-CHROME.md`는 아직 만들지 않았다(만들 때 2026-10-28·29 결과를 그대로 옮긴다).
 
+## 현재 상태(2026-11-02)
+
+| 항목 | 상태 |
+|---|---|
+| 복사 버튼(WBX-AC-06) | 보고 없음, `pending` |
+| 자동 갱신 없는 화면 사이 뒤로 가기의 명시 기록(WBX-AC-03 보충) | 보고 없음, `pending` |
+| 실제 agent의 `wb-inbox` skill 설치(WBX-AC-22, BRIEF WBX-O07) | 사용자가 미룸, `pending` |
+| 한글 IME(WBX-AC-24, WBX-A8, commit `4c6668c`) | 수정 뒤 사용자 재확인 없음, `pending`(BRIEF WBX-O06) |
+| 트랙 D·E의 실제 browser·두 기기·TUI 병행 확인 | 이 ticket 범위 밖. BRIEF WBX-O06·O09 |
+
+`CHECK-CHROME.md`는 아직 만들지 않았다. 위 `pending`이 닫히면 2026-10-28·29 결과와 함께 만든다.
+
 ## 수락 기준
 
 - WBX-AC-04: 효과가 있으면 그 기록, 없으면 알려진 한계로 기록하고 USAGE(WBX-A2가 쓴 항목)가 TLS를 근본 해결로 안내함을 확인.

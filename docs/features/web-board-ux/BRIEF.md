@@ -1,7 +1,7 @@
 # Web Board 사용성·외부 요청 API — 요구사항 합의
 
-Revision: r0.6; state: 승인(사용자 승인 2026-10-27; r0.2는 같은 날 SPEC s1 확인 항목 U1~U10의 사용자 답을 WBX-D20~D28과 WBX-D14에 더함; r0.3(2026-10-28)은 사용자 실제 Chrome 확인(WBX-A5 일부)의 피드백과 그에 따른 결정 WBX-D29~D35, 수락 기준 WBX-AC-21~23, 2026-10-27 OMP 로그인 유실 기록을 더함; r0.4(2026-10-28 오후)는 WBX-A6·B12·B4 재실행·B5·B8 뒤의 결정 WBX-D36~D40, WBX-AC-03 보충 2, WBX-A5 중간 결과와 B4 재실행 결과를 더함; r0.5(2026-10-29)는 WBX-A5 사용자 확인 결과, 한글 IME 수정 ticket WBX-A8, 트랙 D "Board workspace"의 결정 WBX-D41~D58과 수락 기준 WBX-AC-24~38을 더함; r0.6(2026-10-29 오후)은 트랙 E "Board workspace의 WB 프로젝트 pane"의 결정 WBX-D59~D67(Q56~Q61)과 수락 기준 WBX-AC-39~47, Board shell 기본 program 결정 WBX-D68·D69와 WBX-AC-48, 그리고 (A) D-08·D-09·P2-AC-21의 개정을 더함). 작성일: 2026-10-27.
-WBX-D01~WBX-D16은 2026-10-27 요구사항 인터뷰(grilling)의 사용자 결정이며 사용자가 같은 날 각 결정을 확인했다. WBX-D17~D19는 같은 날 초안의 남은 확인(구 WBX-O03~O05)에 대한 사용자 답이다. WBX-D20~D28과 WBX-D14의 선택은 같은 날 SPEC s1의 확인 항목(U1~U10)에 대한 사용자 답이다. WBX-D29~D40은 2026-10-28 결정, WBX-D41~D69는 2026-10-29 결정이며 행마다 [사용자 결정] / [orchestrator 결정]을 표시했다. 문서 승인은 구현 권한과 별개다.
+Revision: r0.7; state: 승인(사용자 승인 2026-10-27; r0.2는 같은 날 SPEC s1 확인 항목 U1~U10의 사용자 답을 WBX-D20~D28과 WBX-D14에 더함; r0.3(2026-10-28)은 사용자 실제 Chrome 확인(WBX-A5 일부)의 피드백과 그에 따른 결정 WBX-D29~D35, 수락 기준 WBX-AC-21~23, 2026-10-27 OMP 로그인 유실 기록을 더함; r0.4(2026-10-28 오후)는 WBX-A6·B12·B4 재실행·B5·B8 뒤의 결정 WBX-D36~D40, WBX-AC-03 보충 2, WBX-A5 중간 결과와 B4 재실행 결과를 더함; r0.5(2026-10-29)는 WBX-A5 사용자 확인 결과, 한글 IME 수정 ticket WBX-A8, 트랙 D "Board workspace"의 결정 WBX-D41~D58과 수락 기준 WBX-AC-24~38을 더함; r0.6(2026-10-29 오후)은 트랙 E "Board workspace의 WB 프로젝트 pane"의 결정 WBX-D59~D67(Q56~Q61)과 수락 기준 WBX-AC-39~47, Board shell 기본 program 결정 WBX-D68·D69와 WBX-AC-48, 그리고 (A) D-08·D-09·P2-AC-21의 개정을 더함; r0.7(2026-11-02)은 트랙 E 구현 뒤의 결정 WBX-D70~D73(Q62 TUI+웹 결합 시험 승인, 2026-11-01 중지·삭제 202와 ×, E3 `projects: null` 계약)과 "관련 변경", WBX-O06·O09·WBX-A5 사용자 확인 목록의 현재 상태를 더함. 수락 기준은 바뀌지 않음). 작성일: 2026-10-27.
+WBX-D01~WBX-D16은 2026-10-27 요구사항 인터뷰(grilling)의 사용자 결정이며 사용자가 같은 날 각 결정을 확인했다. WBX-D17~D19는 같은 날 초안의 남은 확인(구 WBX-O03~O05)에 대한 사용자 답이다. WBX-D20~D28과 WBX-D14의 선택은 같은 날 SPEC s1의 확인 항목(U1~U10)에 대한 사용자 답이다. WBX-D29~D40은 2026-10-28 결정, WBX-D41~D69는 2026-10-29 결정, WBX-D70~D73은 2026-10-29(Q62)·2026-11-01 결정이며 행마다 [사용자 결정] / [orchestrator 결정]을 표시했다. 문서 승인은 구현 권한과 별개다.
 ID 접두사는 `WBX-`다. `WU-`는 [workbench-update](../workbench-update/BRIEF.md)(WU-AC-01~08, ticket WU-01~03), `UX-`는 dev-validation-log-retention의 cli-ux가 이미 쓴다.
 
 이 문서는 [Task Inbox & Web Board BRIEF](../task-inbox/BRIEF.md)(이하 (A), D-05~D-36)와 [Hub BRIEF](../workbench-hub/BRIEF.md)(이하 (B))가 만든 Web Board 위에서, 사용성 개선과 외부 접점 교체를 다룬다. 여기서 바뀌는 기존 결정은 "개정되는 기존 결정"에 모으고, 기존 문서에는 이 문서를 가리키는 짧은 개정 주석만 단다. 관련 ADR: [ADR-0006](../../adr/0006-rest-skill-single-external-contact.md).
@@ -206,6 +206,10 @@ WBX-D01~D28은 [사용자 결정 2026-10-27]이다. WBX-D29~D40은 2026-10-28 �
 | WBX-D67 | [orchestrator 결정 2026-10-29] 실패 동작. Backend가 꺼져 있으면 widget은 "꺼짐"이고 Hub는 backend에 연결하지 않는다(켜기는 프로젝트 화면에서). Backend가 끝나거나 다시 시작하면 Hub는 연결된 웹 widget이 있는 동안 backoff로 다시 붙고, 새 backend면 widget 화면을 지운 뒤 replay를 보낸다. 이전 판 backend(`share_attach`가 `unsupported_type`)는 "backend 재시작 필요"로 보이고 Hub가 backend를 재시작하지 않는다(실행 중인 실험을 끊지 않기 위해). | — |
 | WBX-D68 | [사용자 결정 2026-10-29] Board shell의 기본 program은 bash다. bash를 찾지 못하면 sh다. | (A) task-inbox SPEC "Board agent 세트"·이 문서 SPEC s4 "Shell"의 `$SHELL` 기본값, `hub.toml` 템플릿 주석, task-inbox USAGE §1.2 표의 `shell` 줄 |
 | WBX-D69 | [orchestrator 결정 2026-10-29] Shell 결정 순서: `hub.toml` `[board_agent] shell`(설정되어 있으면 그 절대 경로만, 실행할 수 없으면 지금처럼 `shell_unavailable`이고 다른 것으로 넘어가지 않음) → bash(`/bin/bash`, `/usr/bin/bash`, Hub 환경 `PATH`의 `bash`의 절대 경로 순서) → `/bin/sh`. `$SHELL`은 더 이상 보지 않는다. 근거: Hub는 자동 시작·systemd로 떠 `$SHELL`이 없거나 사용자의 대화형 shell과 다를 때가 많다. 새로 시작하는 shell(만들기·재시작)에만 적용하고 돌던 shell은 그대로다. Ticket WBX-D4(Sonnet, 작음). | WBX-D68의 구현 방식 |
+| WBX-D70 | [사용자 결정 2026-10-29, Q62] 실제 curses TUI(Hub SPEC S8 PTY e2e)와 웹 WebSocket(task-inbox T6 `ProjectSandbox`)을 한 시험에서 함께 쓰는 결합 시험 harness를 써도 된다(WBX-O10의 seam 조합 승인). 근거: AC-39·41은 TUI가 붙은 채로 웹이 같은 pane을 보고 입력하는 것이 핵심이라 TUI 대역(`UiClient` primary)만으로는 TUI 쪽 화면·입력이 이전과 같다는 증거가 약하다. 새 seam이 아니라 기존 두 seam의 조합이다. | SPEC s5 "시험" 확인 대상 조합 |
+| WBX-D71 | [orchestrator 결정 2026-11-01, 사용자 보고 "agent는 ×나 삭제를 눌러도 바로 없어지지 않을 때가 있다"] Board agent 중지·삭제는 terminal을 `busy`로 표시한 뒤 `ACCEPT_WAIT` = 0.5 s 안에 끝나면 지금처럼 200이나 거절 code로 답하고, 안 끝나면 202 `{ok:true, terminal}`(`busy:true` view)로 답한 뒤 같은 작업을 Hub 안에서 잇는다. 끝난 결과는 WebSocket `state`·`gone`과 `GET /api/board`로 알린다. 화면은 "예" 직후부터 "중지 중…"/"삭제 중…"(재시작 "재시작 중…", 닫기 "닫는 중…")을 보이고 그동안 같은 terminal의 다른 동작은 409 `terminal_busy`다. 근거: OMP가 늦게 끝나거나 삭제가 격리 확인 thread를 기다리는 동안 화면이 반응 없이 보였다. 구현 commit `2b5b4be`. | SPEC s4 중지·삭제 줄(2026-11-01 주석), USAGE 7.3 |
+| WBX-D72 | [orchestrator 결정 2026-11-01, WBX-D56 (2) 명확화] Board agent widget의 ×: `running`·`starting`이면 확인 dialog 뒤 중지, 그 밖(`not_started`·`stopped`·`exited`·`failed`·`isolation_failed`)이면 확인 없이 이 브라우저에서만 감춘다(숨기기와 같음: 요청 없음, process·메모리·항목 그대로). 이전에는 멈춘 agent의 ×가 400 `bad_state`로 끝나 widget이 남았다. Shell의 ×는 상태와 관계없이 닫기다. | SPEC s4 WBX-D56 주석, USAGE 7.3 |
+| WBX-D73 | [orchestrator 결정 2026-11-01, E3 독립 확인 수정] `GET /api/board`의 `projects`는 registry를 읽지 못했을 때 빈 목록이 아니라 `null`(`projects_error: "registry_unreadable"`)이다. 화면은 `null`이면 저장된 pane widget 항목을 정리하지 않는다("프로젝트 없음"과 "읽지 못함"을 구별). 등록이 정말 지워진 프로젝트의 항목만 버린다(WBX-D57). 구현 commit `ba2abb5`. | SPEC s5 `GET /api/board`의 `projects` 줄, USAGE 7.6 |
 
 ## 개정되는 기존 결정
 
@@ -344,10 +348,10 @@ CONTEXT.md에서 MCP 없는 상태로 바꾼 용어에는 "(WBX 트랙 B 완료 
 | WBX-O03 | 해소: WBX-D17 | — |
 | WBX-O04 | 해소: WBX-D19 | — |
 | WBX-O05 | 해소: WBX-D18 | — |
-| WBX-O06 | 트랙 D의 실제 browser 확인: 끌기·크기 조절의 감각, 두 기기 공유 연결과 크기 따름(letterbox/scroll), 720 px 미만 화면, focus 테두리, 한글 IME(WBX-A8) | WBX-A8·D2 뒤, 사용자(S7) |
+| WBX-O06 | 트랙 D의 실제 browser 확인(2026-11-02 현재 상태: 모두 `pending`, 자동 시험·fake 환경 증거만 있음): 끌기·크기 조절의 감각, 두 기기 공유 연결과 크기 따름(letterbox/scroll), 720 px 미만 화면, focus 테두리, 한글 IME(WBX-A8: 2026-10-29 수정 commit `4c6668c` 뒤 사용자 재확인 안 됨), 2026-11-01 추가분: 중지·삭제 "중지 중…/삭제 중…" 진행 표시(WBX-D71)와 멈춘 agent의 ×가 widget을 감추는지(WBX-D72). 사용자가 아직 트랙 D를 직접 보고한 적이 없다 | WBX-A8·D2 뒤, 사용자(S7) |
 | WBX-O07 | 실제 agent(Claude Code·Codex·OMP)의 `wb-inbox` skill 설치(WBX-AC-22 대상 host). 사용자가 2026-10-29에 미뤘다 | 사용자가 정하는 때 |
 | WBX-O08 | 사용자가 바꿀 수 있는 트랙 D orchestrator 결정: 중지한 agent는 page 열기로 시작하지 않음, run마다 첫 열기의 `shell-1` 자동 생성(WBX-D56), 겹치는 자리는 놓지 않음(WBX-D57), 가장 작은 빈 번호(WBX-D48), shell 한도 상한 32(WBX-D46). 구현을 막지 않는다 | WBX-D1·D2 전, 사용자 확인 권장 |
-| WBX-O09 | 트랙 E의 실제 확인: 실제 프로젝트에서 TUI와 웹 widget을 함께 쓸 때의 화면·입력·크기 따름, host 인수·넘기기, 명령 중지, 한글 IME(pane widget), 두 기기 | WBX-E4 뒤, 사용자(S7) |
+| WBX-O09 | 트랙 E의 실제 확인(2026-11-02 현재 `pending`, WBX-E4 통합 완료): 실제 프로젝트에서 TUI와 웹 widget을 함께 쓸 때의 화면·입력·크기 따름, host 인수·넘기기, 명령 중지, 한글 IME(pane widget), 두 기기. 같은 기회에 manager·worker 역할 prompt(manager-worker-roles)와 host shell의 `~/.bashrc`·prompt(host-shell-bashrc HSB-D01~D08)가 pane widget에서 TUI와 같게 보이는지 본다 | WBX-E4 뒤, 사용자(S7) |
 | WBX-O10 | 사용자가 바꿀 수 있는 트랙 E orchestrator 결정과 seam 조합: 프로젝트당 Hub 연결 하나(WBX-D66), 이전 판 backend는 재시작 안내만(WBX-D67), 웹은 backend focus를 바꾸지 않음(WBX-D65 (4)), "작업 공간에서 열기"가 그 프로젝트의 세 widget을 모두 엶(SPEC s5), 실제 TUI(Hub SPEC S8 PTY e2e)와 웹 WebSocket(task-inbox T6 sandbox)을 한 시험에서 함께 쓰는 seam 조합(SPEC s5 "시험") | WBX-E1 전, 사용자 확인 권장(seam 조합은 E2 전 확인 필요) |
 
 ## SPEC으로 넘기는 것
@@ -370,6 +374,19 @@ CONTEXT.md에서 MCP 없는 상태로 바꾼 용어에는 "(WBX 트랙 B 완료 
 | D Board workspace | WBX-D42~D58 | `hub/board/{set,ws,launch,registry}.py`, `hub/auth.py`(system key), `inbox/service.py`(출처 이름), `rest.py`(내부 listener), `web/app.py`·`pages/board.py`, `static/board*.js`·`board.css`, `server.py`·`cli.py`(status) | WBX-A8(IME) 뒤. D1(server) → D2(화면) → D3(문서·통합) |
 | D 보충 Board shell | WBX-D68·D69 | `hub/board/launch.py`(`prepare_shell`), `hub/config.py`(템플릿 주석), USAGE·task-inbox SPEC의 `shell` 줄 | WBX-D4, 선행 없음 |
 | E 프로젝트 pane | WBX-D59~D67 | `contracts/ui_v1.py`, `backend/ui_server.py`, `backend/service.py`(fan-out·크기), Hub 중계(`hub/board/` 새 module, `ws.py`), `web/pages/board_api.py`·`projects.py`, `static/board*.js`, 감사 | 트랙 D(D2·D3) 뒤. E1(backend) → E2(Hub 중계·endpoint·감사) → E3(화면) → E4(문서·통합) |
+
+## 관련 변경 (2026-10-29 ~ 2026-11-01)
+
+이 기간에 이 feature 밖에서 같은 화면·pane에 영향을 준 변경이다. 결정은 각 feature 문서가 정본이다.
+
+| 변경 | 문서 | commit |
+|---|---|---|
+| manager·worker 항상 켜진 역할 prompt, worker는 실행·감시·보고만 | [manager-worker-roles](../manager-worker-roles/BRIEF.md) (MWR-D01~D07) | `a7c583b` |
+| WB host bash shell이 `~/.bashrc`를 적용하고 명령 완료 감지 유지(HSB-D01~D07), 사용자 bash prompt(`user@host:dir$`) 유지(HSB-D08) | [host-shell-bashrc](../host-shell-bashrc/BRIEF.md) | `2b33fca`, `7a613ac` |
+| `wb update`가 증명되지 않은 작업을 거절하지 않고 묻고, 실제 막는 이유를 설명하며, Board terminal 안에서는 거절 | [workbench-update](../workbench-update/BRIEF.md) | `49ca968` |
+| Hub list TUI에서 `x`·`X`가 popup으로 확인하고 TUI 안에 머묾 | [workbench-hub](../workbench-hub/BRIEF.md) | `322a94f` |
+| Board agent 닫기·삭제가 OMP 종료를 기다리지 않고 진행을 바로 보임(이 문서 WBX-D71) | 이 문서 | `2b5b4be` |
+| 트랙 E 구현: backend 공유 attach(E1), Hub 중계(E2), pane widget(E3) | 이 문서 SPEC s5 | `0e3584b`, `1ad6d88`, `ba2abb5` |
 
 ## 다음 단계
 

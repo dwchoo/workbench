@@ -341,7 +341,8 @@ wb hub review-mode /path/to/project manual     # auto | manual
 
 - 모든 제어는 **확인 page**를 거친다. 확인 page에서 "취소" 링크를 따르면 아무것도 바뀌지 않는다. 결과가 검증(verified)되지 않으면 성공으로 보이지 않는다.
 - 로그인한 소유자 세션만 된다. API key로는 이 경로에 닿을 수 없다.
-- **웹에는 manager·worker·host pane 입력 수단이 없다.** 웹으로 그 pane을 조작하지 못하고, 요청 흐름 밖에서 일을 시키는 통로는 Board agent뿐이다.
+- **작업 공간에서 열기**: 프로젝트 페이지의 "작업 공간에서 열기" 링크(`/board#open=<project_id>`)는 `/board`로 가서 그 프로젝트의 manager·worker·host widget 세 개를 이 브라우저 배치에 더하고 manager에 focus한다. 등록되지 않은 프로젝트나 UUID 모양이 아닌 값이면 아무것도 더하지 않는다. 켜기·끄기·일시정지·재개는 여전히 이 페이지의 버튼으로만 한다.
+- manager·worker·host pane은 `/board`의 **프로젝트 pane widget**으로 보고 입력한다(7.6). 요청 흐름 밖에서 일을 시키는 통로가 Board agent만은 아니지만, 이 입력도 로그인한 소유자 세션 전용이고 API key로는 닿지 않는다.
 
 ## 7. Board workspace (Board agent와 shell)
 
@@ -393,6 +394,8 @@ wb hub review-mode /path/to/project manual     # auto | manual
 | 닫기 | shell | 종료하고 목록에서 제거한다. 실행 중인 명령이 끝난다 |
 | 삭제 | agent | 중지하고 **그 agent의 home(세션·메모리·log)을 지우고** 목록에서 제거한다. 되돌릴 수 없다 |
 
+- 중지와 삭제는 Hub가 0.5초 안에 끝나면 바로 결과를 답하고, OMP가 늦게 끝나는 등 그보다 오래 걸리면 202(받았음, 진행 중)로 답한 뒤 같은 작업을 Hub 안에서 잇는다. 화면은 확인 dialog의 "예" 직후부터 그 widget의 상태 줄·덮개와 panel 행에 "중지 중…"·"삭제 중…"(재시작 "재시작 중…", 닫기 "닫는 중…")을 보이고 버튼을 막으며, 끝난 결과(`stopped`, 사라짐, 실패와 이유)는 WebSocket과 목록 갱신으로 알린다. 다른 화면의 동작으로 처리 중인 terminal은 "<상태> · 처리 중…"으로 보이고 그동안 같은 terminal의 다른 동작은 거절된다(`terminal_busy`).
+- widget의 ×: 실행 중이거나 시작 중인 agent는 확인 dialog 뒤 중지하고, 그 밖의 상태(시작 전·중지됨·끝남·실패)의 agent는 확인 없이 **이 브라우저에서만 감춘다**(숨기기와 같다. process·메모리·목록 항목은 그대로이고 panel 행은 "보이기"가 된다). shell의 ×는 상태와 관계없이 닫기다.
 - 중지·재시작·닫기·삭제는 확인 dialog를 거친다(삭제는 "세션과 메모리를 지웁니다. 되돌릴 수 없습니다"). 이름 바꾸기·시작·만들기는 확인이 없다.
 - 삭제는 symlink를 따라가지 않으며 `<hub state>` 밖을 지우지 않는다. **OMP 로그인 저장소(`agent.db`)는 사용자 것으로의 symlink라 link만 지워지고 사용자 `agent.db`는 건드리지 않는다.** 일부만 지워졌으면 항목이 `failed`(`delete_failed`)로 남아 다시 삭제할 수 있다.
 - 이미 닫히거나 삭제된 terminal을 보던 화면은 "terminal이 없어졌습니다"(close 4404)를 보이고 widget이 사라진다.
@@ -416,6 +419,33 @@ wb hub review-mode /path/to/project manual     # auto | manual
 
 살아 있는 terminal이 있으면 `wb hub stop`과 `wb update`가 확인 목록에 "Board terminal: agent agent-1 running(pid N) · shell shell-1 running(pid M)"처럼 이름과 상태를 보이고 `계속할까요? [y/N]`을 묻는다(연결 수는 넣지 않으므로 화면이 붙고 떨어져도 확인이 어긋나지 않는다). 확인하면 모든 terminal을 끝낸 뒤 Hub가 멈춘다. 거절하면 아무것도 멈추지 않는다. 확인하는 사이 상태가 바뀌면 다시 확인한다. `--yes`는 확인 질문만 건너뛰며 terminal이 없으면 `--yes` 없이는 멈추지 않는다. Hub가 `SIGTERM`을 받으면 확인 없이 끝낸다. Hub가 `SIGKILL`로 죽으면 PTY가 닫혀 SIGHUP을 받지만 그 뒤 남는 프로세스는 보장하지 않는다. Hub 재시작 뒤에는 shell·WebSocket·REST 취소 token이 사라지지만 agent 목록·메모리·이름·한도는 남고, 열려 있던 `/board` tab은 로그인 세션이 아직 유효하면 자동으로 다시 붙는다(세션이 무효면 4401로 "다시 로그인"). 요청·API key·세션·감사 기록은 유지된다.
 
+### 7.6 프로젝트 pane widget (manager·worker·host)
+
+등록된 WB 프로젝트의 manager·worker(둘 다 OMP)와 host shell pane을 Board agent·shell과 같은 workspace의 widget으로 본다. 켜져 있는 프로젝트의 TUI(`workbench-ui`)가 붙어 있든 아니든 쓸 수 있다.
+
+- **더하기**: panel의 **프로젝트** 묶음에 등록된 프로젝트마다 이름·켜짐 점과 "manager"·"worker"·"host" 버튼이 있다. 누르면 이 브라우저 배치에 widget이 더해지고(이미 보이면 그 widget에 focus), 프로젝트 페이지의 "작업 공간에서 열기"는 세 개를 한꺼번에 더한다. 배치 기억·좁은 화면·focus 규칙은 Board terminal과 같고, 자동 배치는 pane widget을 넣지 않는다(직접 더한 것만 남는다). 프로젝트 등록이 지워지면 그 프로젝트의 widget은 사라진다(close 4404). 프로젝트 목록을 읽지 못했을 때(registry 읽기 실패)는 없는 것으로 보지 않고 이전에 저장한 pane widget을 그대로 둔다.
+- **제목**: "<프로젝트 이름> · manager"(worker, host). 상태 점, "다른 화면 N개 연결됨", TUI가 붙어 있으면 "TUI가 크기를 정함". 프로젝트 이름은 글자 그대로 보이고 HTML·script로 해석되지 않는다.
+- **×와 숨기기는 이 브라우저에서 감출 뿐**이다. pane·process·backend에 아무것도 하지 않으며 확인 dialog도 없다(Board terminal의 ×와 다르다). 다시 더하면 최근 출력부터 다시 보인다.
+- **보기와 입력**: widget을 열면 그 pane의 최근 출력(최대 256 KiB)과 이후 출력이 보이고, 키보드 입력은 그대로 pane에 간다. 같은 pane을 여러 브라우저·기기에서 열면 모두 같은 출력을 보고 입력할 수 있으며 입력은 Hub에 도착한 순서대로 섞인다(pane당 연결 8개, 9번째는 4429). 웹에는 TUI의 `Ctrl-]` prefix가 없어 그 byte(`0x1d`)는 친 그대로 간다.
+- **Ctrl-d는 두 번**: manager·worker widget에서 첫 Ctrl-d는 보내지 않고 "Ctrl-d는 OMP를 종료할 수 있습니다 — 2초 안에 Ctrl-d를 한 번 더 누르면 전달"을 보인다. 2초 안에 같은 widget에서 한 번 더 누를 때만 전달된다. 다른 키나 붙여넣기가 오면 잡아 둔 Ctrl-d는 버리고 그 입력만 가고, focus를 다른 widget으로 옮겨도 버린다(TUI와 같은 규칙). host widget은 그대로 보낸다.
+- **host 입력 주인**: host shell의 입력 주인(`manager` 또는 `user`)은 backend에 하나뿐이다. TUI에서 인수하든 웹에서 인수하든 그 하나가 바뀌고, 결과는 TUI와 모든 웹 widget에 같게 보인다. 주인이 `manager`(자동 작업용)일 때 웹 입력은 거절되어 아무것도 shell에 가지 않고, widget 상태 줄에 다음 이유가 보인다.
+
+| 이유 | 문장 |
+|---|---|
+| `input_owner_manager` | host terminal의 입력 주인이 manager입니다. 인수 요청·확인 뒤에 입력할 수 있습니다. |
+| `host_shell_automation` | host terminal에서 자동 작업이 진행 중이라 입력을 받지 않았습니다. |
+| `input_target_unknown` | 입력을 받을 foreground 명령을 확인할 수 없어 보내지 않았습니다. |
+| `pane_unavailable` | pane이 실행 중이 아니어서 입력을 보내지 않았습니다. |
+| `backend_off` | 프로젝트 backend가 꺼져 있어 입력을 보내지 않았습니다. |
+| `paste_too_large` | 입력이 너무 큽니다. |
+
+  확인된 foreground Workbench 명령으로 가는 lone Ctrl+C(한 byte `\x03` 한 번)는 TUI처럼 전달되고 backend journal(`command_interrupt`)에 남는다. manager 입력창에 쓰던 글이 있으면 자동 전달이 TUI 때와 같이 기다린다.
+- **버튼과 확인**(지금 할 수 있는 것만 활성): host의 **인수 요청**·**인수 확인**·**넘기기**, 실행 중인 Workbench 명령이 있을 때 **명령 중지**(dialog에 명령 이름과 owner가 보이고 "SIGINT 뒤 끝나지 않으면 SIGTERM, SIGKILL로 이어집니다". 확인하면 보인 그 명령 id만 중지하며 최종 결과는 widget 상태 줄에 나중에 도착한다), host의 **강제 종료**(dialog: "host terminal과 그 안의 process를 바로 끝냅니다. 실행 중인 manager 명령은 결과를 알 수 없게 됩니다"), 끝난 pane의 **재시작**. Dialog에서 취소하면 아무것도 바뀌지 않는다. backend가 거절하면 이유가 상태 줄에 보이고(예: 자동 작업이 진행 중이라 인수할 수 없음, 사용자 job이 남아 있어 넘길 수 없음), 10초 안에 답이 없으면 "결과를 알 수 없음 — pane 상태를 확인하세요"를 보이며 같은 동작을 다시 보내지 않는다.
+- **크기는 TUI가 정한다**: TUI가 붙어 있는 동안 웹이 보낸 크기 변경은 적용되지 않고, widget은 pane 크기로 그리며 widget이 크면 남는 곳을 비우고(letterbox) 작으면 스크롤한다. TUI가 없으면 pane마다 가장 최근에 입력하거나 크기를 바꾼 웹 화면의 크기를 따른다. TUI가 다시 붙으면 TUI 크기로 돌아간다.
+- **실패 표시**: 프로젝트가 꺼져 있으면 widget 본문 위에 "꺼짐"과 프로젝트 페이지 링크가 나오고 입력은 받지 않는다. backend가 끝나거나 다시 시작하면 "연결 불가"를 보인 뒤 저절로 다시 붙어 화면을 지우고 새 backend의 최근 출력부터 이어 보인다(새로 고침 불필요). Hub가 다시 시작해도 같다. 한 프로젝트의 문제는 다른 프로젝트·Board terminal에 영향이 없다.
+- **이전 판 backend**: `wb update` 뒤에도 이미 돌던 backend는 이전 판 코드라 웹 공유를 모른다. 그 프로젝트의 widget은 "이 프로젝트의 backend는 이전 판입니다. 프로젝트를 끄고 다시 켜면 웹에서 pane을 쓸 수 있습니다"를 보이며 되풀이해 시도하지 않는다. Hub는 backend를 대신 재시작하지 않는다(실행 중인 실험을 끊지 않기 위해). 프로젝트 페이지에서 끄고 켜면 된다.
+- **한계**: 웹 로그인이 있으면 manager·worker OMP와 host shell에 입력할 수 있다. Board shell과 같은 OS 사용자 권한이라 새 권한 등급은 아니지만, 비밀번호·세션 보호(7.1)가 그대로 유일한 장벽이다. 프로젝트마다 Hub가 backend에 연결 하나(공유 attach 하나, 전체 4개까지)를 쓰고, 마지막 widget이 떠난 뒤 30초 동안은 새로 고침을 대비해 연결을 유지한다. 웹에서 프로젝트를 켜고 끄는 동작과 `Ctrl-]` 명령, backend focus 바꾸기는 없다.
+
 ## 8. 감사 기록
 
 **설정 > 감사 기록**(`/settings/audit`)에 최근 순으로 최대 50,000건이 남고 넘으면 오래된 것부터 지워진다. 위치는 Hub 상태 디렉터리의 `hub.sqlite3`(`~/.local/state/omp-workbench/hub/`)다.
@@ -433,6 +463,18 @@ wb hub review-mode /path/to/project manual     # auto | manual
 | `board_options` | 한도 변경(이전·새 값) |
 | `terminal_attach` / `terminal_release` / `terminal_timeout` / `terminal_closed` | 연결별 붙음 / 해제 / heartbeat 끊김 / 그 밖의 끝(EOF·Hub 정지·큐 초과·세션 무효·terminal 없어짐) |
 | `terminal_denied` | hello 오류·CSRF 불일치·terminal당 연결 한도 초과(`too_many_clients`) |
+
+프로젝트 pane widget(7.6)의 사건:
+
+| 사건 | 남기는 때 |
+|---|---|
+| `pane_attach` / `pane_release` / `pane_timeout` / `pane_closed` | pane widget 연결별 붙음 / 해제 / heartbeat 끊김 / 그 밖의 끝 |
+| `pane_denied` | hello 오류·CSRF 불일치·pane당 연결 한도 초과 |
+| `pane_takeover_request` / `pane_takeover_confirm` / `pane_handoff` | 인수 요청·확인·넘기기 결과(성공·거절 이유, 뒤의 입력 주인) |
+| `pane_stop` | 명령 중지의 최종 결과가 왔을 때 한 행(그 전에 Hub가 멈추면 결과 `unknown`) |
+| `pane_restart` / `pane_kill` | 재시작·강제 종료 결과(성공·거절 이유) |
+
+Pane 사건은 `pane_id`·프로젝트 id와 이름·pane 이름을 담는다. **입력한 글자·붙여넣기 내용·byte 수·입력 거절·크기 변경은 남기지 않으며** keystroke는 감사에 없다(lone Ctrl+C는 backend journal에만 남는다).
 
 Board 사건은 terminal id·종류·이름을 담고, 연결 사건은 연결 일련번호와 그 뒤 연결 수를 담는다. 연결이 서로를 밀어내지 않으므로 인수 사건은 새로 남지 않는다(이전 행은 그대로). **terminal 입력·출력, 비밀번호, key 원문, 요청 본문은 남기지 않는다.**
 
@@ -488,6 +530,8 @@ Web Board 이전에 `wb hub enable`을 한 사용자는 **`wb hub enable`을 한
 
 4400~4499는 서버가 이 page를 거절한 코드라 자동 재연결하지 않는다.
 
+프로젝트 pane widget(7.6)은 id가 `<project_id>:manager|worker|host`인 같은 endpoint를 쓰고 새 close 코드는 없다. 모르는 프로젝트나 잘못된 pane 이름은 upgrade 전에 404이고, 등록이 지워지면 `gone` 뒤 4404(widget이 사라짐), pane에 이미 연결 8개가 있으면 4429이며 API key로는 열 수 없다. 꺼짐·backend 재시작·이전 판 backend는 close가 아니라 widget 안의 상태 표시다.
+
 ### 10.4 그 밖
 
 - **`proc_unreadable`**: `/proc`을 읽을 수 없는 host(`hidepid` 등)라 WB 관리 terminal 여부를 확인할 수 없어 Hub를 자동으로 시작하지 않았다는 뜻이다. 외부 terminal에서도 `/proc` 접근을 고치기 전에는 시작되지 않는다(Hub 사용 안내 참고).
@@ -512,7 +556,7 @@ Web Board 이전에 `wb hub enable`을 한 사용자는 **`wb hub enable`을 한
 
 개발 host에서는 검증하지 못한 항목이다. 처음 쓰는 컴퓨터에서 한 번 확인한다.
 
-1. 실제 브라우저(Firefox·Chromium·휴대폰)에서 page·확인 page·badge·xterm.js 렌더링, tab 닫기·강제 종료와 여러 기기를 한 terminal에 동시에 붙였을 때의 체감 동작(공유 연결, 크기 따름), widget 끌기·크기 조절 감각, 좁은 화면 전환, 한글 IME 입력. `/board` 200 응답만 xterm DOM renderer 때문에 `style-src 'self' 'nonce-<N>'; style-src-attr 'unsafe-inline'`을 쓴다(2026-10-26 사용자 결정. `script-src`는 `'self'` 그대로). Nonce가 없는 `<style>`은 막히고, style 속성은 xterm truecolor 색 때문에 허용한다. 다른 page는 inline style을 허용하지 않는다.
+1. 실제 브라우저(Firefox·Chromium·휴대폰)에서 page·확인 page·badge·xterm.js 렌더링, tab 닫기·강제 종료와 여러 기기를 한 terminal에 동시에 붙였을 때의 체감 동작(공유 연결, 크기 따름), widget 끌기·크기 조절 감각, 좁은 화면 전환, 한글 IME 입력, 실제 프로젝트에서 TUI와 pane widget을 함께 쓸 때(7.6)의 화면·입력·크기 따름, host 인수·넘기기, 명령 중지. `/board` 200 응답만 xterm DOM renderer 때문에 `style-src 'self' 'nonce-<N>'; style-src-attr 'unsafe-inline'`을 쓴다(2026-10-26 사용자 결정. `script-src`는 `'self'` 그대로). Nonce가 없는 `<style>`은 막히고, style 속성은 xterm truecolor 색 때문에 허용한다. 다른 page는 inline style을 허용하지 않는다.
 2. LAN/VPN 주소 bind와 다른 기기 접근, 자체 서명 인증서의 브라우저 신뢰 흐름.
 3. GPU 안내: 실제 `nvidia-smi`와 실제 모델의 "계속할까요?" 응답. 개발 host에는 NVIDIA GPU가 없다.
 4. 실제 OMP·실제 모델로 Board agent가 `wb-inbox` skill로 요청을 쓰고 manager가 검토하는 전체 흐름(유료 provider). Skill 로드와 내부 REST 호출 한 번은 개발 host에서 확인했다(web-board-ux [PROBE-BOARD-SKILL](../web-board-ux/PROBE-BOARD-SKILL.md), 2026-10-28).
@@ -520,6 +564,6 @@ Web Board 이전에 `wb hub enable`을 한 사용자는 **`wb hub enable`을 한
 6. 실제 `systemd --user`에서 `KillMode=process` unit과 재부팅 뒤 시작, linger.
 7. 온라인 dependency advisory 확인은 **실행하지 않았다**(`not_run`). 고정 버전과 license 기록은 [DEPENDENCY-AUDIT](DEPENDENCY-AUDIT.md)에 있고, 알려진 취약점이 없다는 증명이 아니다.
 
-그 밖의 한계: 다중 사용자·OAuth·외부 identity 없음, 파일 첨부 없음, rate limit 없음, 웹에서의 manager·worker·host pane 조작 없음, 외부 알림 없음, terminal당 연결 8개 제한(그 이상은 거절), 여러 화면에서 동시에 입력하면 입력이 섞일 수 있음.
+그 밖의 한계: 다중 사용자·OAuth·외부 identity 없음, 파일 첨부 없음, rate limit 없음, 외부 알림 없음, terminal·pane당 연결 8개 제한(그 이상은 거절), 여러 화면(TUI 포함)에서 동시에 입력하면 입력이 섞일 수 있음, 이전 판 backend는 프로젝트를 껐다 켜야 웹 pane을 쓸 수 있음, 웹에는 `Ctrl-]` prefix·프로젝트 켜기/끄기 widget이 없음.
 
 관련 문서: [BRIEF](BRIEF.md) · [SPEC](SPEC.md) · [web-board-ux BRIEF](../web-board-ux/BRIEF.md) · [web-board-ux SPEC](../web-board-ux/SPEC.md) · [skill README](../../../skills/README.md) · [OMP MCP probe(이력)](PROBE-OMP-MCP.md) · [ADR-0006](../../adr/0006-rest-skill-single-external-contact.md) · [ADR-0003](../../adr/0003-board-agent-without-sandbox.md) · [ADR-0004](../../adr/0004-auto-execution-after-manager-review.md) · [ADR-0005](../../adr/0005-per-project-inbox-store-hub-single-writer.md) · [Hub 사용 안내](../workbench-hub/USAGE.md) · [README](../../../README.md)

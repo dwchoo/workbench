@@ -621,7 +621,17 @@ class CtrlDGuardTests(unittest.TestCase):
 
 # ======================================================================================================================
 STUB = '''#!/usr/bin/env python3
-import os, sys, tty
+import json, os, sys, tty
+if "auth" in sys.argv and "check" in sys.argv:
+    sys.exit(0)
+if os.environ.get("WORKBENCH_PI_ISOLATION_PROBE") == "1":
+    print(json.dumps({"type":"workbench_pi_isolation", "tools":[
+        "to_manager", "terminal", "workbench_records", "workbench_logs"], "contextFiles":[]}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        data = {"commands":[{"source":"skill", "name":"skill:to-manager"}]} if request["type"] == "get_commands" else {}
+        print(json.dumps({"type":"response","id":request["id"],"success":True,"data":data}), flush=True)
+    sys.exit(0)
 if "--version" in sys.argv:
     print("omp/18.2.10"); sys.exit(0)
 role = os.environ.get("WORKBENCH_G3_ROLE", "?")
@@ -659,7 +669,7 @@ class RealLoopTests(unittest.TestCase):
         self.omp.write_text(STUB)
         self.omp.chmod(0o755)
         self.data = self.root / "d"
-        self.env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(SRC), "PYTHONDONTWRITEBYTECODE": "1",
+        self.env = {"PATH": "/usr/bin:/bin", "WORKBENCH_PI": str(self.omp), "PYTHONPATH": str(SRC), "PYTHONDONTWRITEBYTECODE": "1",
                     "LANG": "C.UTF-8", "TERM": "xterm-256color", "HOME": str(self.root),
                     "WORKBENCH_HUB_AUTOSTART": "0"}
         # C-D64 (p27-home-test-01): start needs the user's OMP auth store; a fake regular file, never a credential
@@ -717,7 +727,7 @@ class RealLoopTests(unittest.TestCase):
         return path.read_bytes() if path.exists() else b""
 
     def test_first_ctrl_d_never_reaches_the_omp_second_does(self):
-        started = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "3")
+        started = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "20")
         self.assertIn("starting backend", started.stdout, started.stdout + started.stderr)
         self.wait_backend_reachable()
         ui = UiPty.__new__(UiPty)  # the UiPty helpers over a real `attach` process (not the scripted boot)

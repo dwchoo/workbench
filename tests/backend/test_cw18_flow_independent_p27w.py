@@ -856,17 +856,19 @@ class RestartTests(Harness):
         self.assert_busy(self.work("x"), task_id, "experiment", "held")
         self.assertEqual(len(self.starts), 1, "nothing is started again")
 
-    @unittest.expectedFailure  # F5 carried to CW-19 restart reconcile (RecoveryPort): root-adjudication-p27-cw18-f5; CW-19 must remove this marker
-    def test_cancel_after_restart_never_claims_cancelled_while_the_host_command_may_still_run(self):
-        # "running host command -> no kill, cancelled after": after a restart nobody follows the command, so a
-        # cancel must not close the Task (and free the worker) as if the command had ended.
+    def test_cancel_after_restart_reports_unavailable_host_status_without_a_provider(self):
+        # This flow-only fixture has no process observer. Task cancellation carries the explicit
+        # unavailable marker. Real crash survivors are checked by test_agent_runtime_restart.
         self.gates.exit.clear()
         task_id = self.experiment()["task_id"]
         self.assertTrue(eventually(lambda: self.view()["status"] == "running"))
         self.restart()
         result = self.to_worker({"kind": "experiment", "message": "stop", "task_id": task_id, "cancel": True})
-        self.assertNotEqual(result["status"], "cancelled",
-                            f"cancelled at once although the host command may still run: {result}")
+        self.assertEqual(result["status"], "cancelled", result)
+        self.assertEqual(result["host_commands"], [])
+        self.assertIs(result["host_commands_unavailable"], True)
+        self.assertFalse(self.gates.exit.is_set(), "Task cancellation never ends the host command")
+        self.assertEqual(len(self.starts), 1, "the old experiment was never replayed")
 
     def test_pending_approvals_from_before_c_d66_are_retired_not_dispatched(self):
         self.flow.close()

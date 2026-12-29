@@ -363,7 +363,7 @@ def main():
     parser.add_argument('--artifact-manifest',type=Path,help='reuse an exact unchanged owned artifact after a failed harness attempt')
     parser.add_argument('--completed-git-receipt',type=Path,help='reuse a completed exact-artifact Git lifecycle without repeating it')
     args=parser.parse_args();output=args.run_root.absolute();output.mkdir(mode=0o700,parents=True,exist_ok=False)
-    size=subprocess.run(['du','-sh',str(ROOT/'.workflow'),str(ROOT/'graphify-out')],capture_output=True,text=True,check=True)
+    size=subprocess.run(['du','-sh',str(ROOT/'.workflow')],capture_output=True,text=True,check=True)
     (output/'storage-before.txt').write_text(size.stdout)
     amount=int(subprocess.check_output(['du','-sb',str(ROOT/'.workflow')]).split()[0]);assert amount<10*1024**3
     receipts=[];bundle=None
@@ -422,7 +422,7 @@ def main():
         'TDD_exception':'Existing implemented feature; requirement-first actual installed integration, no retrospective RED or production delta.',
         'limits':['Linux x86_64 glibc/local filesystem only','fake auth and controlled loopback provider only',
                   'No paid provider/user authentication/foreign UID/outer multiplexer claim','G-WI-11 independent final review remains Root-owned']})
-    (output/'storage-after.txt').write_text(subprocess.check_output(['du','-sh',str(ROOT/'.workflow'),str(ROOT/'graphify-out')],text=True))
+    (output/'storage-after.txt').write_text(subprocess.check_output(['du','-sh',str(ROOT/'.workflow')],text=True))
     print(json.dumps({'status':'candidate_ready','output':str(output),'state':'STOPPED'}))
 
 

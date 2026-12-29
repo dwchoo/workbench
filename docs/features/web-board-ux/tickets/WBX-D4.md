@@ -25,7 +25,7 @@ Seam(새 seam 없음): 기존 Board seam(`tests/hub/test_board_launch.py`: temp 
 Behavior 순서(한 behavior씩 RED → GREEN):
 (1) 설정 없음 + `$SHELL=/bin/zsh` → bash (2) 설정 없음 + `$SHELL` 없음 → bash (3) 첫 후보 없음 → 둘째, 고정 후보 없음 → `PATH`의 bash (4) bash 전혀 없음 → `/bin/sh` (5) 설정 있음 → 그 경로, 실행 불가면 `shell_unavailable`(넘어가지 않음) (6) env `SHELL` = 고른 경로 (7) 템플릿 주석.
 명령(공통 접두 `python3 tools/shm_tests.py -- env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -m unittest`): `discover -s tests/hub -p 'test_board_launch*.py'`, `discover -s tests/hub -p 'test_hub_config_template.py'`; S3 회귀 `discover -s tests/hub -p 'test_board_*.py'`.
-격리 실행 주의: S3는 실제 Hub를 띄운다. CLAUDE.md sandbox 규칙(짧은 private `XDG_RUNTIME_DIR`, temp HOME/XDG_STATE_HOME, `WORKBENCH_HUB_AUTOSTART=0`, 실행 전후 `ls /tmp/omp-workbench-<uid> | wc -l` 동일). Checkpoint·hash manifest exclude: `graphify-out/`, `.workflow/`, `.worktrees/`, `.venv/`, 격리 home·캐시.
+격리 실행 주의: S3는 실제 Hub를 띄운다. CLAUDE.md sandbox 규칙(짧은 private `XDG_RUNTIME_DIR`, temp HOME/XDG_STATE_HOME, `WORKBENCH_HUB_AUTOSTART=0`, 실행 전후 `ls /tmp/omp-workbench-<uid> | wc -l` 동일). Checkpoint·hash manifest exclude: `.workflow/`, `.worktrees/`, `.venv/`, 격리 home·캐시.
 
 ## 범위 밖과 중단 조건
 

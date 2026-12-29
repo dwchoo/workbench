@@ -13,7 +13,7 @@ GUEST DRIVER (runs INSIDE the VM only; phases ``probe | pre | post | pre2 | post
 
 HOST ORCHESTRATION (``python tests/integration/vm_reboot_driver.py host [out_dir]``, repo root, host)
     ``start.sh`` (refuses when the VM already runs unless ``WB_VM_REUSE=1``) -> rsync the repo (exclude
-    .git .workflow graphify-out __pycache__) -> manifest of ``src/** omp_bridge/** tests/recovery_boot/**`` on host
+    .git .workflow __pycache__) -> manifest of ``src/** omp_bridge/** tests/recovery_boot/**`` on host
     and guest (must be equal; the aggregate is comparable with vm-01/vm-02) -> copy this file to the guest ->
     ``probe`` (real guest OMP, no prompt) -> ``pre`` -> guest ``sync; sudo reboot`` -> ``post`` -> ``pre2`` ->
     guest reboot -> ``post2`` -> ``post2_extra`` -> fetch the guest log -> ``stop.sh`` (disk files kept) ->
@@ -558,7 +558,7 @@ import shlex  # noqa: E402
 
 HOST_REPO = Path(__file__).resolve().parents[2]
 MANIFEST_TOPS = ("src", "omp_bridge", "tests/recovery_boot")  # same scope as L-CW19-REBOOT vm-01/vm-02
-RSYNC_EXCLUDES = (".git", ".workflow", "graphify-out", "__pycache__")
+RSYNC_EXCLUDES = (".git", ".workflow", "__pycache__")
 GUEST_REPO_NAME = "ai-exp-assistant"
 GUEST_DRIVER_NAME = "cw16-vm-driver.py"
 GUEST_PY = "~/wb-venv/bin/python"

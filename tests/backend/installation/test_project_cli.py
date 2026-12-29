@@ -15,13 +15,17 @@ class ProjectCliTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='wi-cli-')
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
+        # The frontend admission fixture handles the version and auth checks only.
+        pi = self.base / "fixture-pi"
+        pi.write_text('#!/bin/sh\ncase "$*" in\n  --version) echo test-pi ;;\n  *"auth check"*) exit 0 ;;\n  *) exit 1 ;;\nesac\n')
+        pi.chmod(0o700)
         self.project = self.base / 'research'
         self.project.mkdir()
         home = self.base / 'home'
         home.mkdir(mode=0o700)
         runtime = self.base / 'run'
         runtime.mkdir(mode=0o700)
-        self.env = {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'LANG': 'C.UTF-8',
+        self.env = {'PATH': '/usr/bin:/bin', 'WORKBENCH_PI': str(pi), 'HOME': str(home), 'LANG': 'C.UTF-8',
                     'PYTHONPATH': str(REPO / 'src'), 'PYTHONDONTWRITEBYTECODE': '1',
                     'XDG_RUNTIME_DIR': str(runtime), 'WORKBENCH_HUB_AUTOSTART': '0'}
 
@@ -57,7 +61,7 @@ marker=json.loads((data/'project.json').read_text());runtime.mkdir(parents=True,
 binding=runtime/'runtime.json';binding.write_text(json.dumps({'schema_version':1,'data_root':str(data),'project_id':marker['project_id']}));binding.chmod(0o600)
 ref={'pid':os.getpid(),'start_ticks':ticks}
 record={'data_dir':str(data),'project_dir':project,'runtime_root':str(runtime),'project_id':marker['project_id'],'uid':os.geteuid(),'boot_id':Path('/proc/sys/kernel/random/boot_id').read_text().strip(),'ui_socket':str(runtime/'ui.sock'),'bridge_socket':str(runtime/'bridge.sock'),'processes':{'backend':ref}}
-snapshot={'phase':'ready','reason':None,'backend':dict(record,pid=os.getpid(),process=ref),'panes':{},'omp_isolation':{'state':'ok'},'attached':False}
+snapshot={'phase':'ready','reason':None,'backend':dict(record,pid=os.getpid(),process=ref),'panes':{},'omp_isolation':{'state':os.environ.get('WI_FIXTURE_ISOLATION','ok')},'attached':False}
 with socket.socket(socket.AF_UNIX) as server:
     server.bind(record['ui_socket']);server.listen()
     temporary=data/'fixture-record';temporary.write_text(json.dumps(record));temporary.chmod(0o600);temporary.replace(data/'backend.json')

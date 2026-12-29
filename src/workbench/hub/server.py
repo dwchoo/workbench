@@ -224,7 +224,15 @@ class Hub:
         from .board.set import BoardSet
         launcher = BoardLauncher(self.layout.state_dir, config, api_keys=lambda: self._web_services().api_keys,
                                  listener=self._internal_listener, environment=environment)
-        self.board = BoardSet(launcher, audit=self._board_audit)
+        from workbench.backend.agent_profiles import profile_names
+
+        def board_profiles(engine: str) -> list[str]:
+            try:
+                return profile_names(role="board", engine=engine, environment=launcher.environment)
+            except ValueError:
+                raise ValueError("Invalid Workbench profiles.toml") from None
+
+        self.board = BoardSet(launcher, audit=self._board_audit, profile_names=board_profiles)
         # WBX-D58: a system key passes (on both listeners) only as the current start's key of a running agent.
         self.api.board_agents = self._board_agent_for_key
 

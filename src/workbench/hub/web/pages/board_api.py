@@ -27,7 +27,7 @@ from ..middleware import SERVICES, api
 
 BODY_MAX = 4096
 STATUS = {
-    "bad_input": 400, "name_invalid": 400, "confirm_required": 400, "limit_out_of_range": 400, "wrong_kind": 400,
+    "engine_invalid": 400, "profile_invalid": 400, "bad_input": 400, "name_invalid": 400, "confirm_required": 400, "limit_out_of_range": 400, "wrong_kind": 400,
     "bad_state": 400, "unknown_terminal": 404, "name_taken": 409, "limit_reached": 409, "limit_below_count": 409,
     "terminal_busy": 409, "registry_write_failed": 500, "delete_failed": 500, "board_unavailable": 503,
     "registry_invalid": 503,
@@ -36,6 +36,8 @@ STATUS = {
     "backend_too_old": 503, "backend_timeout": 504,
 }
 DETAIL = {  # fixed sentences: never an exception text or a path
+    "engine_invalid": "엔진은 pi 또는 omp를 선택하세요.",
+    "profile_invalid": "허용된 프로파일 이름을 선택하세요.",
     "bad_input": "요청 형식이 맞지 않습니다.",
     "name_invalid": "이름은 앞뒤 공백을 뺀 1~40자이고 제어 문자가 없어야 합니다.",
     "confirm_required": "확인이 필요한 동작입니다.",
@@ -250,6 +252,11 @@ def routes(board: Callable[[], object | None], panes: Callable[[], object | None
         found = await hub.projects() if hub is not None else []
         # ``projects: null`` + ``projects_error``: the registry could not be read (not "no projects": WBX-E3)
         more = {"projects_error": "registry_unreadable"} if found is None else {}
+        if callable(getattr(current, "profiles", None)):
+            try:
+                more["profiles"] = current.profiles()
+            except ValueError:
+                more["profiles_error"] = "profile_invalid"
         return reply({"board": current.board_view(),
                       "options": {**options, "agent_range": list(registry.AGENT_RANGE),
                                   "shell_range": list(registry.SHELL_RANGE)},
@@ -264,7 +271,14 @@ def routes(board: Callable[[], object | None], panes: Callable[[], object | None
         return reply({"terminals": await current.open(visible, actor="owner", address=request.remote)})
 
     async def post_agents(current, request, body):
-        return reply({"terminal": await current.create_agent(actor="owner", address=request.remote)}, 201)
+        selected = {}
+        if body:
+            try:
+                engine, profile = registry.check_runtime(body.get("engine"), body.get("profile"))
+            except registry.NameRefused as exc:
+                raise BoardError(exc.reason) from None
+            selected = {"engine": engine, "profile": profile}
+        return reply({"terminal": await current.create_agent(actor="owner", address=request.remote, **selected)}, 201)
 
     async def post_shells(current, request, body):
         return reply({"terminal": await current.create_shell(actor="owner", address=request.remote)}, 201)
@@ -276,7 +290,8 @@ def routes(board: Callable[[], object | None], panes: Callable[[], object | None
                 current.get(terminal_id)  # board_unavailable / registry_invalid / unknown_terminal, in that order
             address = request.remote
             if name == "start":
-                return reply({"terminal": await current.start(terminal_id, actor="owner", address=address)})
+                selection = {"selection": body} if body else {}
+                return reply({"terminal": await current.start(terminal_id, actor="owner", address=address, **selection)})
             if name == "rename":
                 return reply({"terminal": await current.rename(terminal_id, body.get("name"), actor="owner",
                                                                address=address)})
@@ -311,13 +326,13 @@ def routes(board: Callable[[], object | None], panes: Callable[[], object | None
                                                            shell_limit=body.get("shell_limit"), actor="owner",
                                                            address=request.remote)})
 
-    fields = {"start": (), "stop": ("confirm",), "restart": ("confirm",), "close": ("confirm",),
+    fields = {"start": ("engine", "profile"), "stop": ("confirm",), "restart": ("confirm",), "close": ("confirm",),
               "delete": ("confirm",), "rename": ("name",)}
 
     def register(app: web.Application) -> None:
         app.router.add_get("/api/board", handler(None, get_board))
         app.router.add_post("/api/board/open", handler(("visible",), post_open))
-        app.router.add_post("/api/board/agents", handler((), post_agents))
+        app.router.add_post("/api/board/agents", handler(("engine", "profile"), post_agents))
         app.router.add_post("/api/board/shells", handler((), post_shells))
         for name, accepted in fields.items():
             app.router.add_post(f"/api/board/terminals/{{terminal_id}}/{name}", handler(accepted, terminal_action(name)))

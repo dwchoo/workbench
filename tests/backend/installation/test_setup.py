@@ -31,6 +31,31 @@ class SetupTests(unittest.TestCase):
                     'TMPDIR': str(self.root / 'tmp'), 'LANG': 'C.UTF-8'}
         self.record = self.root / 'home/.config/omp-workbench/setup.json'
 
+    def test_sdk_probe_limits_builtin_tools_while_loading_only_its_explicit_extension(self):
+        from workbench.backend.setup import probe_sdk
+        binary = self.root / 'bin/probe-omp'
+        arguments = self.root / 'received-arguments.json'
+        requests = self.root / 'received-requests.json'
+        binary.write_text(f'''#!{sys.executable}
+import json, os, sys
+open({str(arguments)!r}, 'w').write(json.dumps(sys.argv[1:]))
+request = sys.stdin.readline()
+open({str(requests)!r}, 'w').write(json.dumps([json.loads(request)]))
+print(json.dumps({{'type': 'workbench_setup_ready', 'nonce': os.environ.get('WORKBENCH_SETUP_NONCE'),
+                  'version': '99.4.1', 'sdk': True}}), flush=True)
+''')
+        binary.chmod(0o700)
+
+        result = probe_sdk(binary, self.env)
+
+        self.assertEqual(result['status'], 'loaded')
+        argv = json.loads(arguments.read_text())
+        self.assertNotIn('--no-tools', argv)
+        self.assertEqual(argv[argv.index('--tools') + 1], 'read')
+        self.assertIn('--no-extensions', argv)
+        self.assertIn('--extension', argv)
+        self.assertEqual(json.loads(requests.read_text()), [{'id': 'wb-setup', 'type': 'get_state'}])
+
     def executable(self, name='omp', version='99.4.1', *, sdk=True, broken=False, reject_secret=False):
         path = self.root / 'bin' / name
         program = f'''#!{sys.executable}

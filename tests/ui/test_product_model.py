@@ -82,6 +82,22 @@ def display(pane, data, replay=False, gen=1):
 
 
 class ModelTests(unittest.TestCase):
+    def test_pane_titles_follow_the_attached_engines_and_accept_older_snapshots(self):
+        model, _ = make()
+        self.assertIn("WORKER OMP", model.pane_title(PaneId.WORKER_OMP))
+        mixed = snapshot()
+        mixed.setdefault("backend", {})["engines"] = {"worker": "pi", "manager": "omp"}
+        model.apply_snapshot(mixed)
+        self.assertIn("WORKER PI", model.pane_title(PaneId.WORKER_OMP))
+        self.assertIn("MANAGER OMP", model.pane_title(PaneId.MANAGER_OMP))
+        mixed["backend"]["engines"]["manager"] = "pi"
+        model.apply_snapshot(mixed)
+        self.assertIn("focus: MANAGER PI", model.status_lines()[0])
+        self.assertIn("HOST SHELL", model.pane_title(PaneId.HOST_SHELL))
+        model.apply_snapshot(snapshot())
+        self.assertIn("WORKER OMP", model.pane_title(PaneId.WORKER_OMP))
+
+
     def test_three_panes_render_and_status_separated(self):
         model, _ = make()
         for pane, word in (("manager_omp", "MGR"), ("worker_omp", "WRK"), ("host_shell", "$ ")):

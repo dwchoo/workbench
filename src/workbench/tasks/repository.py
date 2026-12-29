@@ -1391,7 +1391,14 @@ class TaskRepository:
         row = self._connection.execute("SELECT entry_id FROM summary_source_refs_v1 WHERE source_id=?", (source_id,)).fetchone()
         return None if row is None else row[0]
 
-    def latest_summary_receipt(self, subject: dict[str, Any]) -> dict[str, Any] | None:
+    def latest_summary_receipt(self, subject: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """The last durable summary receipt globally, or for one subject."""
+        if subject is None:
+            self._ensure_open()
+            row = self._connection.execute(
+                "SELECT entry_id,request_id,created_at FROM summary_result_receipts_v1 "
+                "ORDER BY rowid DESC LIMIT 1").fetchone()
+            return None if row is None else dict(row)
         owner = parse_subject_ref(subject)
         row = self._connection.execute("""SELECT r.entry_id,q.request_id FROM summary_requests_v1 q
             JOIN summary_result_receipts_v1 r ON r.request_id=q.request_id

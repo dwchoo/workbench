@@ -272,7 +272,7 @@ def probe_sdk(binary: Path, environment, *, timeout=25) -> dict:
             '        name: load-only\n        contextWindow: 131072\n        maxTokens: 8192\n')
 
         argv = [str(binary), '--mode', 'rpc', '--thinking', 'off', '--model', 'wb-setup/load-only', '--no-session', '--no-title', '--no-extensions',
-                '--no-skills', '--no-rules', '--no-pty', '--no-lsp', '--no-prewalk', '--no-tools',
+                '--no-skills', '--no-rules', '--no-pty', '--no-lsp', '--no-prewalk', '--tools', 'read',
                 '--extension', str(canonical_path('omp_bridge/setup_probe.ts'))]
         process = subprocess.Popen(argv, cwd=project, env=env, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)

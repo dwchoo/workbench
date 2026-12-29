@@ -121,6 +121,13 @@ def backend(layout, add):
                 or observed.get('data_dir') != str(layout.root)):
             raise ValueError('snapshot identity mismatch')
         add('backend', 'ok', '검증된 live backend snapshot', '조회만 수행했습니다. backend를 종료하거나 작업을 변경하지 않습니다.')
+        summary = (snapshot.get("important_logs") or {}).get("summary") or {}
+        if summary.get("state") == "disabled":
+            limits = summary.get("rawLimits") or {}
+            add("summary.pi", "warning", "Pi 자동 요약 중지 · " + str(summary.get("reason")),
+                f"기존 요약 시각 {summary.get('lastHealthyAt') or '없음'} · "
+                f"원본 한도 프로젝트 {limits.get('project_limit_bytes')} bytes, "
+                f"run {limits.get('run_limit_bytes')} bytes, terminal {limits.get('terminal_limit_bytes')} bytes")
         bridge = snapshot.get('bridge', {})
         roles = [bridge.get(role, {}) for role in ('manager','worker')]
         if all(item.get('connected') is True and item.get('pid_matches_pane') is True and item.get('session_id') for item in roles):
@@ -262,6 +269,31 @@ def installation():
     return ('warning' if source.get('dir_info', {}).get('editable') else 'ok'), f'WB {release} · {detail} · installer {method} · Python/entrypoint 일치', '업데이트 지원 조건은 wb update 안내를 확인하세요.'
 
 
+def _diagnose_pi(args, engine, add):
+    from .pi_runtime import auth_source, resolve_pi, pi_auth_state
+    from .launcher import StartRequirementError
+    try:
+        _, pi_version = resolve_pi(os.environ, getattr(args, "pi", None))
+        add("pi", "ok", "Pi " + pi_version, f"Manager {engine or '?'} · Worker Pi")
+    except StartRequirementError:
+        add("pi", "error", "Pi 실행 파일 누락 또는 version 확인 실패",
+            "Pi를 설치하거나 --pi/WORKBENCH_PI로 지정하세요.")
+    try:
+        auth = auth_source(os.environ)
+        observed = pi_auth_state(auth)
+        if observed.detail == "missing":
+            add("auth.pi", "warning", "Pi 로그인 파일 없음", "pi auth login <provider>로 로그인하세요.")
+        elif observed.ok:
+            add("auth.pi", "ok", "Pi 로그인 파일 private metadata 확인",
+                "내용과 로그인 유효성은 검사하지 않습니다. pi auth check --provider <provider>로 확인하세요.")
+        else:
+            add("auth.pi", "error", "Pi 로그인 파일 소유자/권한/종류 오류", "사용자 소유 regular file·0600 상태를 확인하세요.")
+    except DataDirError:
+        add("auth.pi", "error", "Pi 로그인 권한 오류", "사용자 소유 regular file·0600 상태를 확인하세요.")
+    except (OSError, ValueError, RuntimeError):
+        add("auth.pi", "unknown", "Pi 로그인 metadata 확인 불가", "Pi 로그인 경로와 권한을 확인하세요.")
+
+
 def diagnose(args):
     checks = []
     def add(identifier, status, summary, hint):
@@ -275,30 +307,40 @@ def diagnose(args):
     uv = shutil.which('uv')
     observed = version(uv, r'uv ([0-9]+\.[0-9]+\.[0-9]+)(?: \([^\r\n)]{1,120}\))?') if uv else None
     add('uv', 'ok' if observed else 'error', 'uv '+observed if observed else 'uv 누락 또는 version 확인 실패', 'uv 설치/실행 경로를 직접 확인하세요.')
-    try:
-        selected = resolve_runtime_selection(environment=os.environ)
-        omp = inspect_existing(selected.path, timeout=3, environment=os.environ)
-        add('omp', 'ok' if omp.status == 'executable' else 'error',
-            'OMP '+omp.version if omp.status == 'executable' else '선택 OMP 누락 또는 version 확인 실패',
-            '선택 OMP 경로를 확인하세요. doctor는 로그인·SDK/provider 검사를 하지 않습니다.')
-    except SetupError as error:
-        # The selection itself is refused (plain wb cannot start): say why and how, not just "unknown".
-        add('omp', 'error', f'OMP 선택 실패: {error.code}' + (f' — {error.detail}' if error.detail else ''),
-            (f'`{error.fix}` 실행 후 ' if error.fix else '원인을 해결한 뒤 ') +
-            '`wb setup`을 다시 실행하세요. 임시로는 WORKBENCH_OMP=<omp 경로> 로 실행할 수 있습니다.')
-    except (OSError, ValueError, RuntimeError):
-        add('omp', 'unknown', '선택 OMP metadata 확인 불가', 'WORKBENCH_OMP 또는 사용자 OMP 선택을 확인하세요.')
-    try:
-        auth = user_auth_store(os.environ)
-        observed = auth_store_state(auth)
-        if observed.detail == 'missing':
-            add('auth', 'warning', '공유 auth store 없음', '로그인/provider 상태는 별도로 확인하세요. doctor는 인증을 검사하지 않습니다.')
-        elif observed.ok and stat.S_IMODE(auth.lstat().st_mode) == 0o600:
-            add('auth', 'ok', 'auth store 존재·private metadata 확인', '내용을 읽지 않았으며 로그인/token 유효성은 확인하지 않습니다.')
-        else:
-            add('auth', 'error', 'auth store 소유자/권한/종류 오류', '사용자 소유 regular file·0600 상태를 직접 확인하세요.')
-    except (OSError, ValueError, RuntimeError):
-        add('auth', 'unknown', 'auth store metadata 확인 불가', '선택된 사용자 store 경로와 권한을 확인하세요.')
+    engine = getattr(args, "manager_engine", None)
+    if engine is None:
+        try:
+            from .project_agents import load_selection
+            context = resolve_project_context(Path.cwd(), os.environ, args.data_dir)
+            engine = load_selection(context.data_root)["manager_engine"]
+        except (OSError, ValueError, RuntimeError):
+            add("agent.selection", "error", "프로젝트 엔진 설정 확인 실패", "agent-runtime.json의 형식과 권한을 확인하세요.")
+    _diagnose_pi(args, engine, add)
+    if engine == "omp":
+        try:
+            selected = resolve_runtime_selection(environment=os.environ)
+            omp = inspect_existing(selected.path, timeout=3, environment=os.environ)
+            add('omp', 'ok' if omp.status == 'executable' else 'error',
+                'OMP '+omp.version if omp.status == 'executable' else '선택 OMP 누락 또는 version 확인 실패',
+                '선택 OMP 경로를 확인하세요. doctor는 로그인·SDK/provider 검사를 하지 않습니다.')
+        except SetupError as error:
+            # The selection itself is refused (plain wb cannot start): say why and how, not just "unknown".
+            add('omp', 'error', f'OMP 선택 실패: {error.code}' + (f' — {error.detail}' if error.detail else ''),
+                (f'`{error.fix}` 실행 후 ' if error.fix else '원인을 해결한 뒤 ') +
+                '`wb setup`을 다시 실행하세요. 임시로는 WORKBENCH_OMP=<omp 경로> 로 실행할 수 있습니다.')
+        except (OSError, ValueError, RuntimeError):
+            add('omp', 'unknown', '선택 OMP metadata 확인 불가', 'WORKBENCH_OMP 또는 사용자 OMP 선택을 확인하세요.')
+        try:
+            auth = user_auth_store(os.environ)
+            observed = auth_store_state(auth)
+            if observed.detail == 'missing':
+                add('auth', 'warning', '공유 auth store 없음', '로그인/provider 상태는 별도로 확인하세요. doctor는 인증을 검사하지 않습니다.')
+            elif observed.ok and stat.S_IMODE(auth.lstat().st_mode) == 0o600:
+                add('auth', 'ok', 'auth store 존재·private metadata 확인', '내용을 읽지 않았으며 로그인/token 유효성은 확인하지 않습니다.')
+            else:
+                add('auth', 'error', 'auth store 소유자/권한/종류 오류', '사용자 소유 regular file·0600 상태를 직접 확인하세요.')
+        except (OSError, ValueError, RuntimeError):
+            add('auth', 'unknown', 'auth store metadata 확인 불가', '선택된 사용자 store 경로와 권한을 확인하세요.')
     maintenance(add)
     try:
         context = resolve_project_context(Path.cwd(), os.environ, args.data_dir)

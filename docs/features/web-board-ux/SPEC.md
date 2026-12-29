@@ -738,7 +738,7 @@ BRIEF의 WBX-AC-01~23을 그대로 쓴다. 대응(PLAN.json `acceptance_trace`�
 - 기존 API key는 그대로 동작한다. MCP client 설정은 B8 이후 동작하지 않는다(WBX-D07, 이행 기간 없음). 사용 안내(B9)에 MCP 설정을 지우고 skill을 설치하라고 적는다.
 - `/api/badge`, `/api/projects/…` 응답 형태 불변.
 - Commit·push·배포는 별도 요청. 실제 사용자 Hub에 적용(`wb update`)은 사용자가 한다.
-- 격리 실행(B4 probe, S3를 쓰는 ticket, I1)의 checkpoint·hash manifest exclude: `graphify-out/`, `.workflow/`, `.worktrees/`, `.venv/`, 격리 home·캐시(`*/.omp/natives/`, Board home). 실행 전후 `du -sh .workflow graphify-out .worktrees`를 보고한다.
+- 격리 실행(B4 probe, S3를 쓰는 ticket, I1)의 checkpoint·hash manifest exclude: `.workflow/`, `.worktrees/`, `.venv/`, 격리 home·캐시(`*/.omp/natives/`, Board home). 실행 전후 `du -sh .workflow .worktrees`를 보고한다.
 
 ## 열린 결정·사용자 확인 항목
 

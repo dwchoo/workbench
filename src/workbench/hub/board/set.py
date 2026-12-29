@@ -16,7 +16,7 @@ one lock, always before the memory state changes.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import errno
 import os
@@ -457,10 +457,15 @@ class Terminal:
     clients: int = 0  # WebSockets attached now (the WebSocket layer sets it)
     check: tuple | None = None  # agent: the start-up isolation check (task, cancel event)
 
+    engine: str = "omp"
+    profile: str | None = None
+
     def view(self) -> dict[str, Any]:
         view = {"id": self.id, "kind": self.kind, "name": self.name, "state": self.state, "pid": self.pid,
                 "started_at": self.started_at, "detail": self.detail, "exit_status": self.exit_status,
                 "clients": self.clients, "busy": self.busy}
+        if self.kind == "agent":
+            view.update(engine=self.engine, profile=self.profile)
         if self.message:
             view["message"] = self.message
         return view
@@ -481,8 +486,10 @@ class BoardSet:
     """
 
     def __init__(self, launcher, *, state_dir: Path | str | None = None, audit: Audit | None = None,
-                 grace: float = TERM_GRACE, clock: Callable[[], float] = time.time):
+                 grace: float = TERM_GRACE, clock: Callable[[], float] = time.time,
+                 profile_names: Callable[[str], list[str]] | None = None):
         self.launcher = launcher
+        self.profile_names = profile_names
         self.state_dir = Path(state_dir if state_dir is not None else launcher.state_dir)
         self.audit = audit
         self.grace = grace
@@ -514,7 +521,16 @@ class BoardSet:
             _log(self.invalid)
             return
         for entry in self.data.agents:
-            self.agents[entry.id] = Terminal(entry.id, "agent", entry.name, home=entry.home)
+            self.agents[entry.id] = Terminal(entry.id, "agent", entry.name, home=entry.home,
+                                              engine=entry.engine, profile=entry.profile)
+
+    def profiles(self) -> dict[str, list[str]]:
+        result = {"pi": [], "omp": []}
+        if self.profile_names is not None:
+            for engine in result:
+                result[engine] = [name for name in self.profile_names(engine)
+                                  if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}", name)]
+        return result
 
     # --- audit and events --------------------------------------------------------------------------
 
@@ -745,7 +761,9 @@ class BoardSet:
         terminal.state, terminal.detail, terminal.message = "starting", None, None
         self._changed(terminal)
         await self.purge_system_keys()
-        spec = AgentSpec(terminal.id, terminal.name, self.state_dir / terminal.home)
+        selected = {} if terminal.engine == "omp" and terminal.profile is None else {
+            "engine": terminal.engine, "profile": terminal.profile}
+        spec = AgentSpec(terminal.id, terminal.name, self.state_dir / terminal.home, **selected)
         try:
             started = await self.launcher.prepare_agent(spec)
         except BoardLaunchError as exc:
@@ -880,18 +898,34 @@ class BoardSet:
                 raise result
         return self.views()
 
-    async def create_agent(self, *, actor: str = "owner", address: str | None = None) -> dict:
-        """A new agent with the default name (registry first), then its start (WBX-D56 (5))."""
+    def _runtime(self, engine, profile):
+        try:
+            engine, profile = registry.check_runtime(engine, profile)
+        except registry.NameRefused as exc:
+            raise BoardError(exc.reason) from None
         self._require()
+        if profile and self.profile_names is not None:
+            try:
+                known = self.profiles()[engine]
+            except ValueError:
+                raise BoardError("profile_invalid") from None
+            if profile not in known:
+                raise BoardError("profile_invalid")
+        return engine, profile
+
+    async def create_agent(self, *, actor: str = "owner", address: str | None = None,
+                           engine: str = "omp", profile: str | None = None) -> dict:
+        """A new agent with the default name (registry first), then its start (WBX-D56 (5))."""
+        engine, profile = self._runtime(engine, profile)
         async with self.registry_lock:
             self._require()
             if len(self.agents) >= self.data.options.agent_limit:
                 raise BoardError("limit_reached")
             agent_id = await self._new_agent_id()
             name = registry.default_name("agent", [terminal.name for terminal in self.agents.values()])
-            entry = registry.AgentEntry(agent_id, name, registry.agent_home(agent_id), float(self.clock()))
+            entry = registry.AgentEntry(agent_id, name, registry.agent_home(agent_id), float(self.clock()), engine, profile)
             await self._save(self.data.with_agents([*self.data.agents, entry]))
-            terminal = self.agents[agent_id] = Terminal(agent_id, "agent", name, home=entry.home)
+            terminal = self.agents[agent_id] = Terminal(agent_id, "agent", name, home=entry.home, engine=engine, profile=profile)
             self._claim(terminal)
         await self._audit("board_terminal_open", actor, address, self._who(terminal, reason="create"))
         await self._run(terminal, lambda: self._start(terminal, "create", actor, address))
@@ -924,14 +958,27 @@ class BoardSet:
         await self._run(terminal, lambda: self._start(terminal, reason, actor, address))
         return terminal.view()
 
-    async def start(self, terminal_id: str, *, actor: str = "owner", address: str | None = None) -> dict:
+    async def start(self, terminal_id: str, *, actor: str = "owner", address: str | None = None,
+                    selection: dict | None = None) -> dict:
         terminal = self.get(terminal_id)
         allowed = AGENT_STARTABLE if terminal.kind == "agent" else SHELL_STARTABLE
         if terminal.state not in allowed:
             raise BoardError("bad_state")
+        if selection:
+            if terminal.kind != "agent":
+                raise BoardError("wrong_kind")
+            engine, profile = self._runtime(selection.get("engine"), selection.get("profile"))
         self._claim(terminal)
 
         async def work():
+            if selection:
+                async with self.registry_lock:
+                    self._require()
+                    await self._save(self.data.with_agents(
+                        replace(entry, engine=engine, profile=profile) if entry.id == terminal_id else entry
+                        for entry in self.data.agents))
+                    terminal.engine, terminal.profile = engine, profile
+                    terminal.ring = None
             if terminal.state in allowed:
                 await self._start(terminal, "owner", actor, address)
         await self._run(terminal, work)
@@ -1042,7 +1089,7 @@ class BoardSet:
                 return terminal.view()
             if terminal.kind == "agent":
                 await self._save(self.data.with_agents(
-                    registry.AgentEntry(entry.id, new, entry.home, entry.created_at) if entry.id == terminal.id
+                    replace(entry, name=new) if entry.id == terminal.id
                     else entry for entry in self.data.agents))
             terminal.name = new
         self._changed(terminal)

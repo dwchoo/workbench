@@ -220,7 +220,7 @@ PLAN의 `gate_items`가 gate owner·supplier·evidence level의 정본이다. �
 
 - Linux, Python >=3.12, 기존 WB source-layout 설치를 기준으로 한다. 새 의존성·lockfile 변경은 없다.
 - 먼저 현재 OMP 18.11.1에서 확인한다. 다른 버전은 실제 시험 전 지원 완료로 표시하지 않는다.
-- `.workflow/`·graphify 생성물과 기존 사용자 변경을 source corpus/checkpoint에서 제외한다.
+- `.workflow/`와 기존 사용자 변경을 source corpus/checkpoint에서 제외한다.
   새 격리 실행 전 용량을 확인하고 10 GiB 경계를 따른다. 계획 시작 관측은 `.workflow` 9.7G,
   `graphify-out` 509M이며 이번 계획은 격리 실행을 만들지 않는다.
 - 한 물리 workspace에 한 writer. WPR-02/03만 WPR-01 통과 후 격리된 workspace에서 병렬 가능하다.

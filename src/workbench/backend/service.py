@@ -68,6 +68,7 @@ from workbench.backend.launcher import (
     load_model_table, omp_command, omp_environment, pending_isolation, role_overlay, role_skill_allowlist, shell_environment,
     summarize_isolation, write_role_overlay,
 )
+from workbench.backend import pi_runtime
 from workbench.backend.omp_home import (
     OmpHome, home_environment, natives_status, prepare_omp_home, verify_omp_home)
 from workbench.backend.panes import (
@@ -83,7 +84,7 @@ from workbench.contracts.v1 import ActorRole, DisplayChunk, PaneId
 from workbench.ipc.bridge_g3.mailbox import BridgeDisconnected, G3BridgeServer, MailboxError, TaskMailbox
 from workbench.policy.pause_automation.journal import PauseJournal
 from workbench.runtime.process_evidence import LinuxProcessProbe, ProcessRef
-from workbench.storage.log_raw.store import RawLogStore
+from workbench.storage.log_raw.store import RawLogStore, DEFAULT_PER_RUN_LIMIT, DEFAULT_PROJECT_LIMIT
 from workbench.storage.log_raw.segments import SegmentedRawStore
 from workbench.storage.log_raw.port import DisabledSegmentedRawPort, raw_query, raw_usage
 from workbench.storage.important_log import ActiveSubjectLog, ImportantLogCatalog, ImportantLogReader
@@ -92,7 +93,7 @@ from workbench.backend.summary_adapter import SDKSummaryAdapter
 from workbench.backend.summary_compatibility import SummaryCompatibility
 from workbench.backend.summary_compat_identity import compatibility_boundary, current_omp_identity
 from workbench.backend.raw_rotation import RawRotationPolicy
-from workbench.backend.summary_scheduler import SummaryScheduler, SummarySourceCollector
+from workbench.backend.summary_scheduler import SummaryScheduler, SummarySourceCollector, reconcile_summary_requests
 from workbench.tasks.repository import TaskRepository
 from workbench.terminal.shell_g2.prototype import ShellChoice, UnsafeShellState
 from workbench.workflow.run import TaskWorkflow
@@ -166,6 +167,7 @@ class Backend:
         self.summary_runtime = summary_runtime
         self.summary_compatibility = summary_compatibility
         self.summary_scheduler: SummaryScheduler | None = None
+        self._prior_summary_receipt: dict[str, Any] | None = None
         self.environment = dict(environment)
         self.important_writer_lease_timeout_s = important_writer_lease_timeout_s
         self.phase, self.reason = "starting", None
@@ -445,10 +447,28 @@ class Backend:
         layout = self.layout
         _log(f"starting in {layout.root} (session {os.getsid(0)}, shell {self.plan.shell.executable})")
         # C-D64: before anything starts; an unusable home stops the start here.
-        omp_home = self._prepare_omp_home()
-        _log(f"omp home {omp_home.root} (agent.db {'linked' if omp_home.linked else 'not linked'})")
+        omp_home = None
+        if "omp" in self._engines().values():
+            omp_home = self._prepare_omp_home()
+            _log(f"omp home {omp_home.root} (agent.db {'linked' if omp_home.linked else 'not linked'})")
+        from workbench.backend.agent_profiles import AgentProfile, resolve_profile
+        profiles = {
+            role: (AgentProfile(None, "", role_skill_allowlist(role))
+                   if role == "worker" and engine == "omp" and not getattr(self.plan, "worker_profile", None)
+                   else resolve_profile(getattr(self.plan, role + "_profile", None), role=role,
+                                        engine=engine, environment=self.environment))
+            for role, engine in self._engines().items()
+        }
+        pi_homes = {}
+        for role, engine in self._engines().items():
+            if engine == "pi":
+                pi_homes[role] = pi_runtime.prepare_home(layout.root, self.environment, role=role)
+                pi_runtime.check_auth(self.plan, pi_homes[role], self.environment, role=role)
         ensure_private_dir(layout.workflow)
         self.repository = TaskRepository(layout.tasks)
+        if self._engines()["manager"] == "pi":
+            reconcile_summary_requests(self.repository)
+            self._prior_summary_receipt = self.repository.latest_summary_receipt()
         os.chmod(layout.tasks, 0o600)  # SQLite journals inherit the database mode
         self.raw_logs = RawLogStore(layout.raw_logs)
         if self.summary_compatibility is None:
@@ -538,6 +558,7 @@ class Backend:
             cancel_fence=self.flow.take_cancel_fence, after_cancel_of=self.flow.after_cancel_of)
         self.flow.terminal_runs = self.terminal.runs_for_task  # C-D69 (6)(d): the done report's commands run
         self.flow.host_commands = self.terminal.commands_for_task  # CS-08: cancel response and Task views
+        self.flow.previous_host_command = self._previous_task_command
         self.watchdog = self._make_watchdog()  # C-D70: status checks, stalled/restart/recovery notices
         # p27-cd70-02 Q2: a manager follow-up the worker accepted re-arms the status checks and worker_stalled
         self.flow.follow_up_submitted = lambda task_id: self.watchdog.worker_acted("manager_follow_up")
@@ -548,17 +569,18 @@ class Backend:
                                      peer_gone=self._bridge_peer_gone)
         # DVL-09 prepares a port only. DVL-10 owns scheduling and durable admission.
         self.summary_adapter = SDKSummaryAdapter(self.bridge)
-        self.summary_scheduler = SummaryScheduler(
-            repository_factory=lambda: TaskRepository(layout.tasks), adapter=self.summary_adapter,
-            subject_log=lambda: self.subject_log,
-            collector=SummarySourceCollector(layout.root, lambda: self.subject_log,
-                                             segmented=self.segmented_raw_port, raw_query_port=self._raw_source_query),
-            authority_flags=self._summary_authority_flags, paused=self._automation_paused,
-            priority=self._summary_priority, dispatch_ready=self._summary_dispatch_ready,
-            runtime=self._summary_runtime,
-            storage_ready=lambda: self.important_catalog is not None
-                and self.important_storage_status.get("state") in ("ok", "ready", "healthy"),
-            compatibility=self.summary_compatibility)
+        if self._engines()["manager"] == "omp":
+            self.summary_scheduler = SummaryScheduler(
+                repository_factory=lambda: TaskRepository(layout.tasks), adapter=self.summary_adapter,
+                subject_log=lambda: self.subject_log,
+                collector=SummarySourceCollector(layout.root, lambda: self.subject_log,
+                                                 segmented=self.segmented_raw_port, raw_query_port=self._raw_source_query),
+                authority_flags=self._summary_authority_flags, paused=self._automation_paused,
+                priority=self._summary_priority, dispatch_ready=self._summary_dispatch_ready,
+                runtime=self._summary_runtime,
+                storage_ready=lambda: self.important_catalog is not None
+                    and self.important_storage_status.get("state") in ("ok", "ready", "healthy"),
+                compatibility=self.summary_compatibility)
         self.automation_loop.summary_scheduler = self.summary_scheduler
         from workbench.backend.inbox_link import HubPeerCheck
         from workbench.hub.paths import hub_layout
@@ -570,20 +592,35 @@ class Backend:
         self.shell = self._wire_shell(ShellPane(self.plan.shell, dict(self._shell_env)))
         self.panes[PaneId.HOST_SHELL] = self.shell
         home = Path(self.environment.get("HOME") or Path.home())
-        home_env = omp_home.environment()
+        home_env = omp_home.environment() if omp_home is not None else {}
         checks: dict[str, tuple[list[str], dict[str, str], tuple[str, ...]]] = {}
         models = load_model_table()
         for role, pane_id in OMP_ROLES:
-            env = omp_environment(self.environment, self.plan, role=role, token=tokens[role],
-                                  bridge_socket=layout.bridge_socket, home=home_env, models=models)
-            # The Workbench home reads no user OMP config: nothing of the user's is unioned in.
-            overlay_content = role_overlay(role, project_dir=self.project_dir, home=home, environment=env, models=models)
-            overlay = write_role_overlay(layout.root, role, overlay_content)
-            command = omp_command(self.plan, overlay)
+            profile = profiles[role]
+            overlay_content = None
+            if self._engines()[role] == "pi":
+                pi_home = pi_homes[role]
+                prompt = "\n\n".join((*pi_runtime.role_prompts(role), profile.persona))
+                skills = tuple(str(default_skills_dir() / skill) for skill in profile.skills)
+                command = pi_runtime.command(self.plan, pi_home, role=role, prompt=prompt, skills=skills)
+                env = pi_runtime.environment(self.environment, pi_home, role=role, token=tokens[role],
+                                             bridge_socket=layout.bridge_socket, version=self.plan.pi_version or "")
+                check_env = dict(env, WORKBENCH_G3_BRIDGE_SOCKET=str((layout.runtime_root or layout.root) / "check.sock"),
+                                 WORKBENCH_PI_ISOLATION_PROBE="1")
+            else:
+                env = omp_environment(self.environment, self.plan, role=role, token=tokens[role],
+                                      bridge_socket=layout.bridge_socket, home=home_env, models=models)
+                overlay_content = role_overlay(role, project_dir=self.project_dir, home=home, environment=env, models=models,
+                                               role_skills={role: profile.skills})
+                overlay = write_role_overlay(layout.root, role, overlay_content)
+                command = omp_command(self.plan, overlay, append_system_prompt=profile.persona)
+                check_env = isolation_check_environment(
+                    self.environment, self.plan, role=role,
+                    absent_socket=(layout.runtime_root or layout.root) / "check.sock", home=home_env)
+            checks[role] = (command, check_env, profile.skills)
+            if self._engines()[role] == "pi":
+                self._verify_pi_launch(role, checks[role])
             self.panes[pane_id] = OmpPane(pane_id, role, command, env, cwd=self.project_dir)
-            checks[role] = (command, isolation_check_environment(
-                self.environment, self.plan, role=role, absent_socket=(layout.runtime_root or layout.root) / "check.sock",
-                home=home_env), role_skill_allowlist(role))
             # The role token lives in the bridge, the OMP child environment and this
             # in-memory launch (never on disk) so an exited pane restarts as the same role.
             self._launch[pane_id] = {"role": role, "overlay": overlay_content, "command": list(command),
@@ -595,10 +632,13 @@ class Backend:
         self.automation_loop.start()
         self.terminal.start()
         self.watchdog.start()
-        # Started after every pane fork so no fork happens while it runs.
-        self._isolation_thread = threading.Thread(target=self._run_isolation_check, args=(checks,),
-                                                  name="omp-isolation-check", daemon=True)
-        self._isolation_thread.start()
+        # Only OMP has an advisory background probe. Pi must prove the role before a live PTY starts.
+        remaining = {role: check for role, check in checks.items() if self._engines()[role] == "omp"}
+        if remaining:
+            self.omp_isolation = pending_isolation(self.plan.omp_version)
+            self._isolation_thread = threading.Thread(target=self._run_isolation_check, args=(remaining,),
+                                                      name="omp-isolation-check", daemon=True)
+            self._isolation_thread.start()
         self._start_inbox_link()
 
     def _start_inbox_link(self) -> None:
@@ -615,9 +655,15 @@ class Backend:
             self.inbox_link = None
             _log(f"inbox link not started: {type(exc).__name__}: {exc}")
 
+    def _verify_pi_launch(self, role: str, check) -> None:
+        self._run_isolation_check({role: check})
+        result = self.omp_isolation.get("roles", {}).get(role) or {}
+        if not result.get("ok"):
+            raise RuntimeError(f"Pi {role} isolation failed. Check role tools, skills and project files.")
+
     def _run_isolation_check(self, checks: dict[str, tuple[list[str], dict[str, str], tuple[str, ...]]],
                              *, recheck: bool = False) -> None:
-        """Check each role's exact OMP command (RPC introspection only, no model call).
+        """Inspect each role's launch command using RPC without a model call.
 
         At start-up this checks both roles once; after a pane restart (C-D62) it
         re-checks that role and the summary combines it with the other role's result.
@@ -629,16 +675,19 @@ class Backend:
                 if self._isolation_cancel.is_set():
                     break
                 before = verify_omp_home(self.omp_home) if self.omp_home is not None else []
-                result = check_isolation(command, cwd=self.project_dir, environment=env, role=role,
-                                         allowed_skills=allowed, omp_version=self.plan.omp_version,
-                                         cancel=self._isolation_cancel)
+                checker = pi_runtime.check_isolation if env.get("WORKBENCH_AGENT_ENGINE") == "pi" else check_isolation
+                result = checker(command, cwd=self.project_dir, environment=env, role=role,
+                                 allowed_skills=allowed, omp_version=self.plan.pi_version if checker is pi_runtime.check_isolation else self.plan.omp_version,
+                                 cancel=self._isolation_cancel)
                 after = verify_omp_home(self.omp_home) if self.omp_home is not None else []
                 results[role] = _with_home_problems(result, list(dict.fromkeys(before + after)))
         except Exception as exc:  # never let the check die silently
-            failure = f"OMP isolation check failed: {exc!r}"
+            failure = f"Agent isolation check failed: {exc!r}"
         with self._isolation_lock:
             if recheck:
                 self._isolation_rechecking.difference_update(checks)
+            for checked_role in checks:
+                self._isolation_results.pop(checked_role, None)
             if failure is None:
                 self._isolation_results.update(results)
                 summary = self._isolation_summary()
@@ -735,7 +784,7 @@ class Backend:
         peers = self.bridge_state()
         if all(peers[role]["pid_matches_pane"] for role, _ in OMP_ROLES):
             self.phase, self.reason = "ready", None
-            _log("ready: both OMP bridges connected")
+            _log("ready: both agent bridges connected")
             self._write_record()
             return
         exited = self._exited_panes()
@@ -757,7 +806,7 @@ class Backend:
             reason = f"bridge_unconnected:{','.join(missing)}" if missing else None
         if reason is None:
             self.phase, self.reason = "ready", None
-            _log("ready again: every pane alive and both OMP bridges connected")
+            _log("ready again: every pane alive and both agent bridges connected")
             self._write_record()
         elif reason != self.reason:
             self.reason = reason
@@ -898,6 +947,7 @@ class Backend:
                 "project_id": self.project_id, "uid": os.geteuid(), "project_dir": self.project_dir,
                 "omp_runtime_root": str(self.omp_home.runtime_root) if getattr(self, "omp_home", None) and self.omp_home.runtime_root else None,
                 "boot_id": self.boot["boot_id"], "omp_version": self.plan.omp_version,
+                "engines": self._engines(), "engine_versions": self._engine_versions(),
                 "shell": {"kind": self.plan.shell.kind, "executable": self.plan.shell.executable},
                 "omp_isolation": {key: self.omp_isolation.get(key) for key in
                                   ("state", "ok", "leaks", "warnings", "warning", "version_drift", "notes")},
@@ -942,6 +992,15 @@ class Backend:
         return state
 
     # -- ui_v1 controller ------------------------------------------------
+    def _engines(self) -> dict[str, str]:
+        plan = getattr(self, "plan", None)
+        return {"manager": getattr(plan, "manager_engine", "omp"),
+                "worker": "pi" if getattr(plan, "pi", None) is not None else "omp"}
+
+    def _engine_versions(self) -> dict[str, str | None]:
+        return {role: self.plan.pi_version if engine == "pi" else self.plan.omp_version
+                for role, engine in self._engines().items()}
+
     def snapshot(self) -> dict[str, Any]:
         task = self.flow.task_view() if self.flow else None
         return {"contract": {"name": ui_v1.CONTRACT_NAME, "version": ui_v1.VERSION},
@@ -950,7 +1009,8 @@ class Backend:
                             "runtime_root": str(self.layout.runtime_root or self.layout.root),
                             "project_id": self.project_id, "uid": os.geteuid(), "boot_id": self.boot["boot_id"],
                             "omp_runtime_root": str(self.omp_home.runtime_root) if getattr(self, "omp_home", None) and self.omp_home.runtime_root else None,
-                            "started_at": self.started_wall, "omp_version": self.plan.omp_version},
+                            "started_at": self.started_wall, "omp_version": self.plan.omp_version,
+                            "engines": self._engines(), "engine_versions": self._engine_versions()},
                 "phase": self.phase, "reason": self.reason,
                 "attached": self.ui is not None and self.ui.attached is not None,
                 # WBX-E1 (additive): the Hub's shared attachments; ``attached`` still means the primary (UI) attach
@@ -970,11 +1030,23 @@ class Backend:
                 "ui": dict(self.ui.stats) if self.ui else {},
                 "important_logs": {**self.important_storage_status,
                                    "compatibility": self._summary_compatibility_observation(),
-                                   "summary": (self.summary_scheduler.status() if getattr(self, "summary_scheduler", None)
-                                               else {"state": "unknown", "latencySeconds": None,
-                                                     "newInfo": None, "usage": None, "lastHealthy": None})}}
+                                   "summary": self._summary_status()}}
+
+    def _summary_status(self) -> dict[str, Any]:
+        if self._engines()["manager"] == "pi":
+            receipt = getattr(self, "_prior_summary_receipt", None) or {}
+            return {"state": "disabled", "reason": "pi_summary_unverified",
+                    "lastHealthy": receipt.get("entry_id"), "lastHealthyAt": receipt.get("created_at"),
+                    "rawLimits": {"project_limit_bytes": DEFAULT_PROJECT_LIMIT,
+                                  "run_limit_bytes": DEFAULT_PER_RUN_LIMIT,
+                                  "terminal_limit_bytes": 64 * 1024 * 1024}}
+        scheduler = getattr(self, "summary_scheduler", None)
+        return scheduler.status() if scheduler is not None else {
+            "state": "unknown", "latencySeconds": None, "newInfo": None, "usage": None, "lastHealthy": None}
 
     def _summary_runtime(self) -> dict[str, Any] | None:
+        if self._engines()["manager"] == "pi":
+            return None
         if callable(self.summary_runtime):
             return self.summary_runtime()
         if self.summary_runtime is not None:
@@ -986,6 +1058,8 @@ class Backend:
 
     def _summary_compatibility_observation(self) -> dict:
         """Snapshots read the last check only; never invoke admission or hash runtime."""
+        if self._engines()["manager"] == "pi":
+            return {"state": "unavailable", "reason": "pi_summary_unverified", "lastCheckedAt": None}
         service = getattr(self, "summary_compatibility", None)
         observe = getattr(service, "observed_status", None)
         if callable(observe):
@@ -1063,7 +1137,7 @@ class Backend:
         if injected is not None:
             return injected  # Explicit disabled-store fixture injection.
         # No compatibility/policy lock is acquired under the raw-store leaf lock.
-        if self.raw_rotation is None or not self.raw_rotation.admits_new_source():
+        if self._engines()["manager"] == "pi" or self.raw_rotation is None or not self.raw_rotation.admits_new_source():
             return None
         with self._raw_port_lock:
             if self.segmented_raw_port is None:
@@ -1103,6 +1177,8 @@ class Backend:
         rotation = getattr(self, "raw_rotation", None)
         if rotation is not None:
             result["rotation"] = rotation.status()
+            if self._engines()["manager"] == "pi":
+                result["rotation"].update(newSourcePolicy="legacy-stop", reason="pi_summary_unverified")
             result["activation"] = "enabled" if result["rotation"]["activated"] else "disabled"
             if error:
                 result["rotation"]["storageError"] = error
@@ -1121,7 +1197,8 @@ class Backend:
                 "outbox_lost_count": startup.get("outbox_lost_count", 0),
                 "survivors": self.survivors.views(), "survivor_stops": [dict(item) for item in self.survivor_stops],
                 "notice": None if self._restart_notice is None else dict(self._restart_notice),
-                "notes": list(startup.get("notes") or [])}
+                "notes": list(startup.get("notes") or []),
+                **({"summary": self._summary_status()} if self._engines()["manager"] == "pi" else {})}
 
     def _faults_view(self) -> dict[str, Any]:
         """C-AC-17/24/28: what failed and what still runs (execution and observation continue)."""
@@ -1553,17 +1630,26 @@ class Backend:
             # same per-role overlay content as at start-up, at the paths the argv/env name.
             if self.omp_home is not None:
                 self._prepare_omp_home()
-            write_role_overlay(self.layout.root, role, launch["overlay"])
+            if self._engines()[role] == "pi":
+                pi_home = pi_runtime.prepare_home(self.layout.root, self.environment, role=role)
+                pi_runtime.check_auth(self.plan, pi_home, self.environment, role=role)
+                self._verify_pi_launch(role, launch["check"])
+            else:
+                write_role_overlay(self.layout.root, role, launch["overlay"])
             # The exited OMP is reaped: release its PTY and any members left in its own session.
             # A member that cannot be signalled (EPERM) is reported, never a restart failure.
             # C-D70 (3): a live worker OMP asked to end by restart_worker is KILLed here with its session.
             previous["survivors"] = old.close(grace=close_grace)["survivors"]
             self.omp_children.add(old.take_detached())  # CW-16 B3 F1: accounted for at the full shutdown
             previous["exit_status"] = old.returncode
-            new = OmpPane(pane_id, role, launch["command"], launch["env"], cwd=self.project_dir,
+            child_env = dict(launch["env"])
+            if child_env.get("WORKBENCH_AGENT_ENGINE") == "pi":
+                child_env["WORKBENCH_G3_GENERATION"] = str(old.generation + 1)
+                launch["env"] = child_env
+            new = OmpPane(pane_id, role, launch["command"], child_env, cwd=self.project_dir,
                           size=old.size, generation=old.generation + 1)
         except Exception as exc:  # the pane stays exited with the reason; the backend keeps running
-            detail = f"could not start a new {role} OMP: {exc}"
+            detail = f"could not start a new {role} {self._engines()[role]}: {exc}"
             old.restart = {"state": "failed", "count": count, "at": time.time(), "error": detail,
                            "previous": previous, **cause}
             _log(f"restart of {pane_id.value} failed: {exc!r}")
@@ -1581,7 +1667,8 @@ class Backend:
         self.phase = "degraded"
         self._check_degraded()
         self._write_record()
-        self._start_isolation_recheck(role, launch["check"])
+        if self._engines()[role] == "omp":
+            self._start_isolation_recheck(role, launch["check"])
         return {"pane": pane_id.value, "restarted": True, "process": ref_dict(new.ref),
                 "session_id": new.session_id, "generation": new.generation,
                 "survivors": previous["survivors"]}
@@ -2349,6 +2436,10 @@ class Backend:
         except Exception:
             return None
 
+    def _previous_task_command(self, task_id: str) -> dict[str, Any] | None:
+        """A previous incarnation's command is observed separately from current stop targets."""
+        return survivor_task_command(self.terminal.runs_for_task(task_id), self.survivors)
+
     def cancel_task(self, task_id: str, request_id: str, expect: dict[str, Any], reason: str | None) -> dict[str, Any]:
         """ui_v1 ``cancel_task`` (TI-13): the user's cancel of one Task (``TaskFlow.cancel_by_user``) and, when the
         confirmed command runs, its user stop (CS-O10) on a thread of its own. Runs on the UI loop thread: it only
@@ -2697,7 +2788,10 @@ def run_backend(layout: DataLayout, plan: LaunchPlan, project_dir: str) -> int:
 def main_backend(args: Any) -> int:
     layout = DataLayout(Path(args.data_dir), runtime_root=Path(args.runtime_root) if getattr(args, "runtime_root", None) else None)
     plan = LaunchPlan(ShellChoice(args.shell_kind, args.shell_path), args.omp, args.omp_version,
-                      args.bridge_extension, tuple(args.omp_arg or ()))
+                      args.bridge_extension, tuple(args.omp_arg or ()), getattr(args, "pi", None),
+                      getattr(args, "pi_version", None), getattr(args, "worker_model", None),
+                      getattr(args, "manager_engine", "omp"), getattr(args, "manager_model", None),
+                      getattr(args, "manager_profile", None), getattr(args, "worker_profile", None))
     try:
         return run_backend(layout, plan, args.project_dir)
     except Exception:

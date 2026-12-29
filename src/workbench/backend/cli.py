@@ -236,7 +236,10 @@ def _print_summary(snapshot: dict, stream=None) -> None:
         drift = isolation.get("version_drift") or {}
         drift_text = (" evidence " + ", ".join(f"{name}={version}" for name, version in sorted(drift.items()))
                       if drift else "")
-        print(f"omp isolation: {isolation.get('state')} ({backend.get('omp_version')}{drift_text})", file=stream)
+        if (backend.get("engines") or {}).get("manager") == "pi":
+            print(f"Pi isolation: {isolation.get('state')} ({(backend.get('engine_versions') or {}).get('manager')})", file=stream)
+        else:
+            print(f"omp isolation: {isolation.get('state')} ({backend.get('omp_version')}{drift_text})", file=stream)
         if isolation.get("state") == "pending":
             print("  note: the isolation check has no result yet; run 'status' to see it", file=stream)
         if isolation.get("warning"):
@@ -257,7 +260,15 @@ def _print_important_warning(snapshot: dict, stream=None) -> None:
     elif important.get("countState") != "known":
         print("경고: 중요 로그 DB 수·용량 확인 불가. 'logs important status'로 확인하세요", file=stream)
 
-    print(summary_compatibility_text(important.get("compatibility")), file=stream)
+    summary = important.get("summary") or {}
+    if summary.get("state") != "disabled":
+        print(summary_compatibility_text(important.get("compatibility")), file=stream)
+    else:
+        print(f"Pi 자동 요약 중지 · {summary.get('reason')} · "
+              f"기존 요약 시각 {summary.get('lastHealthyAt') or '없음'}", file=stream)
+        limits = summary.get("rawLimits") or {}
+        print(f"원본 로그 보관 한도 · 프로젝트 {limits.get('project_limit_bytes')} bytes · "
+              f"run {limits.get('run_limit_bytes')} bytes · terminal {limits.get('terminal_limit_bytes')} bytes", file=stream)
 
 
 def _print_recovery(snapshot: dict, stream=None) -> None:
@@ -351,6 +362,18 @@ def omp_home_requirements(layout: DataLayout, environment: Mapping[str, str], *,
     omp_home_location(layout.root, environment)
 
 
+def _print_agent_choices(plan, environment) -> None:
+    from workbench.backend.agent_profiles import resolve_profile
+    from workbench.backend.pi_runtime import ROLE_TOOLS
+    for role, engine in (("manager", plan.manager_engine), ("worker", "pi")):
+        name = getattr(plan, role + "_profile")
+        profile = resolve_profile(name, role=role, engine=engine, environment=environment)
+        model = getattr(plan, role + "_model") or "OMP role default"
+        tools = ", ".join(ROLE_TOOLS[role]) if engine == "pi" else "OMP role policy"
+        print(f"  {role} [{engine}] profile={name or 'default'} model={model} login={engine} "
+              f"skills={', '.join(profile.skills)} tools={tools} MCP=off")
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     from workbench.backend.maintenance import fence
     no_attach = args.no_attach
@@ -379,11 +402,15 @@ def _cmd_start(args: argparse.Namespace) -> int:
             return EXIT_FAILURE
     if running is None:
         try:
-            omp_home_location(layout.root, os.environ)
+            from workbench.backend.project_agents import FIELDS, load_selection
+            selected = load_selection(layout.root, {field: getattr(args, field, None) for field in FIELDS})
+            if selected["manager_engine"] == "omp":
+                omp_home_location(layout.root, os.environ)
             plan = build_plan(os.environ, omp=args.omp, omp_args=args.omp_arg or (),
-                              bridge_extension=args.bridge_extension)
-            omp_home_requirements(layout, os.environ, omp=plan.omp)
-        except StartRequirementError as exc:
+                              bridge_extension=args.bridge_extension, pi=getattr(args, "pi", None), **selected)
+            if selected["manager_engine"] == "omp":
+                omp_home_requirements(layout, os.environ, omp=plan.omp)
+        except (StartRequirementError, DataDirError, ValueError) as exc:
             print(str(exc), file=sys.stderr)
             return EXIT_REQUIREMENT
         if context.needs_initialization:
@@ -406,9 +433,35 @@ def _cmd_start(args: argparse.Namespace) -> int:
                     running = _wait_started(layout, 0, args.timeout)
                 else:
                     ensure_private_dir(layout.root)
-                    print(f'starting backend: shell {plan.shell.kind} ({plan.shell.executable}), {plan.omp_version}')
+                    from workbench.backend import pi_runtime
+                    try:
+                        pi_home = pi_runtime.prepare_home(layout.root, os.environ)
+                        pi_runtime.check_auth(plan, pi_home, os.environ)
+                        if selected["manager_engine"] == "pi":
+                            manager_home = pi_runtime.prepare_home(layout.root, os.environ, role="manager")
+                            pi_runtime.check_auth(plan, manager_home, os.environ, role="manager")
+                    except DataDirError as exc:
+                        print(str(exc), file=sys.stderr)
+                        return EXIT_REQUIREMENT
+                    manager_version = plan.pi_version if selected["manager_engine"] == "pi" else plan.omp_version
+                    print(f'starting backend: shell {plan.shell.kind} ({plan.shell.executable}), '
+                          f'Manager {selected["manager_engine"]} {manager_version}, Worker pi {plan.pi_version}')
+                    _print_agent_choices(plan, os.environ)
                     pid = spawn_backend(layout, plan, str(project_root))
                     running = _wait_started(layout, pid, args.timeout)
+                    if running is not None:
+                        running = _wait_isolation(layout, running)
+                        isolation_state = (running.get("omp_isolation") or {}).get("state")
+                        # Pi probes gate PTY creation. OMP version/inspection warnings
+                        # retain their existing advisory behavior on legacy Managers.
+                        if (isolation_state == "leak"
+                                or (plan.manager_engine == "pi" and isolation_state not in ("ok", "warning"))):
+                            _print_summary(running)
+                            print("역할 격리가 확인되지 않아 시작을 보류했습니다. wb status로 원인을 확인하세요.", file=sys.stderr)
+                            return EXIT_FAILURE
+                        if running.get("phase") == "ready":
+                            from workbench.backend.project_agents import save_selection
+                            save_selection(layout.root, selected)
         except DataDirError as exc:
             if 'initialization/migration is locked' not in str(exc):
                 raise
@@ -1176,6 +1229,19 @@ def cmd_backend(args: argparse.Namespace) -> int:
 
 def cmd_setup(args) -> int:
     from workbench.backend.setup import SetupError, run_setup
+    if getattr(args, "manager_engine", "omp") == "pi":
+        from workbench.backend.pi_runtime import resolve_pi
+        try:
+            path, version = resolve_pi(os.environ, getattr(args, "pi", None))
+        except StartRequirementError as error:
+            result = {"state": "failed", "engine": "pi", "reason": "pi_unavailable", "detail": str(error)}
+            print(json.dumps(result, ensure_ascii=False) if args.json else str(error))
+            return EXIT_REQUIREMENT
+        result = {"state": "ready", "engine": "pi", "path": path, "version": version,
+                  "login_guidance": "Run pi auth login <provider> outside Workbench when needed.",
+                  "worker_engine": "pi"}
+        print(json.dumps(result, ensure_ascii=False) if args.json else f"Pi {version}: {path}. {result['login_guidance']}")
+        return 0
     try:
         result = run_setup(args.omp)
     except (SetupError, OSError, ValueError, KeyboardInterrupt) as error:
@@ -1332,6 +1398,8 @@ def parser() -> argparse.ArgumentParser:
 
     doctor = common(sub.add_parser('doctor', help='읽기 전용 로컬 상태 진단'))
     doctor.add_argument('--json', action='store_true')
+    doctor.add_argument('--manager-engine', choices=('omp', 'pi'))
+    doctor.add_argument('--pi', help='existing Pi executable')
     doctor.set_defaults(handler=cmd_doctor)
 
     migration = sub.add_parser("migrate", help="copy a stopped legacy store to an absent project .wb")
@@ -1341,10 +1409,18 @@ def parser() -> argparse.ArgumentParser:
     setup = sub.add_parser("setup", help="prepare a shared user OMP installation")
     setup.add_argument("--omp", help="existing OMP executable (before WORKBENCH_OMP, saved setup and PATH)")
     setup.add_argument("--json", action="store_true")
+    setup.add_argument("--manager-engine", choices=("omp", "pi"), default="omp")
+    setup.add_argument("--pi", help="existing Pi executable")
     setup.set_defaults(handler=cmd_setup)
     start = common(sub.add_parser("start", help="start (or reuse) the backend and attach"))
     start.add_argument("--omp", help="OMP executable (default: $WORKBENCH_OMP or ~/.local/bin/omp)")
-    start.add_argument("--omp-arg", action="append", help="extra argument passed to both OMP processes")
+    start.add_argument("--omp-arg", action="append", help="extra argument passed to the OMP Manager")
+    start.add_argument("--pi", help="Pi Worker executable (default: WORKBENCH_PI or PATH)")
+    start.add_argument("--worker-model", help="explicit Pi Worker provider/model selector")
+    start.add_argument("--manager-engine", choices=("omp", "pi"), help="project Manager engine")
+    start.add_argument("--manager-model", help="explicit Manager provider/model selector")
+    start.add_argument("--manager-profile", help="trusted user Manager profile name")
+    start.add_argument("--worker-profile", help="trusted user Pi Worker profile name")
     start.add_argument("--bridge-extension", help="path to the G3 bridge extension")
     start.add_argument("--no-attach", action="store_true", help="start or reuse the backend without attaching")
     start.add_argument("--plain", action="store_true", help="attach with the minimal client instead of the product UI")
@@ -1508,6 +1584,13 @@ def parser() -> argparse.ArgumentParser:
     backend.add_argument("--omp-version", required=True)
     backend.add_argument("--bridge-extension", required=True)
     backend.add_argument("--omp-arg", action="append")
+    backend.add_argument("--pi")
+    backend.add_argument("--pi-version")
+    backend.add_argument("--worker-model")
+    backend.add_argument("--manager-engine", choices=("omp", "pi"), default="omp")
+    backend.add_argument("--manager-model")
+    backend.add_argument("--manager-profile")
+    backend.add_argument("--worker-profile")
     backend.set_defaults(handler=cmd_backend)
     hub_process = sub.add_parser("_hub", help=argparse.SUPPRESS)
     hub_process.add_argument("--foreground", action="store_true")

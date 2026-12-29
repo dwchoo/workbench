@@ -12,7 +12,7 @@ Workbench는 독립 프로그램으로 설치하고, 연구 프로젝트마다 �
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-Workbench를 연구 프로젝트 밖의 uv tool 환경에 설치하고 OMP를 준비합니다.
+Workbench를 연구 프로젝트 밖의 uv tool 환경에 설치합니다. Worker용 Pi를 PATH에 준비하세요. 아래 기본 구성은 OMP Manager와 Pi Worker입니다. 두 역할을 Pi로 시작할 때는 [Pi 준비 절차](#managerworker-엔진과-로그인)를 사용하세요.
 
 ```sh
 uv tool install --python 3.12 'git+https://github.com/dwchoo/workbench.git@main'
@@ -42,7 +42,24 @@ uv tool install --force --reinstall --python 3.12 'git+https://github.com/dwchoo
 
 설치 launcher는 `/bin/sh`와 `-f`를 지원하는 `/usr/bin/readlink` 또는 `/bin/readlink`를 사용합니다. launcher가 해당 utility나 tool interpreter를 찾지 못하면 고정 경로의 OS utility와 Python 환경을 확인한 뒤 같은 ref로 tool을 다시 설치하세요.
 
-## OMP 준비와 로그인
+## Manager·Worker 엔진과 로그인
+
+Worker는 항상 Pi입니다. Manager는 프로젝트마다 Pi와 OMP 중에서 고릅니다. 선택 기록이 없는 프로젝트는 기존 기본값인 OMP Manager를 사용합니다. 실행 중인 프로젝트를 다시 열면 기존 프로세스에 연결됩니다.
+
+```sh
+# Pi 실행 파일 확인 및 로그인 상태 진단
+wb setup --manager-engine pi
+wb doctor --manager-engine pi
+
+# 프로젝트 폴더에서 두 역할을 모두 Pi로 시작
+wb start --manager-engine pi
+```
+
+Pi 실행 파일을 PATH에서 찾을 수 없으면 `--pi /절대/경로/pi` 또는 `WORKBENCH_PI`로 지정하세요. Pi 전용 `setup`은 설치된 Pi를 검사합니다. Pi의 기본 로그인은 `~/.pi/agent/auth.json`을 이용합니다. `pi auth check --provider openai-codex`로 확인하고 필요할 때 `pi auth login openai-codex`를 실행하세요. Workbench는 역할별로 세션을 구분하고 기존 사용자 인증 파일에 링크합니다. 해당 파일은 본인 소유이고 다른 사용자가 읽거나 쓸 수 없어야 합니다.
+
+Manager나 Board에서 OMP도 쓰려면 아래 OMP 준비 절차를 따르세요. 엔진별 로그인과 프로파일, 전환·복귀 명령은 [역할별 실행 안내](docs/features/agent-runtime/USAGE.md)에 있습니다. Pi Manager 검증판에서는 새 중요 로그 자동 요약이 중지됩니다. 기존 요약·원본은 계속 조회할 수 있습니다.
+
+### OMP를 사용할 때
 
 `wb setup`은 기존 실행 파일을 선택해 재사용하거나, 선택할 OMP가 없을 때 공식 stable 배포본을 사용자 전용 위치에 준비합니다. 준비가 끝나면 실행 경로·버전과 SDK 로드 여부를 표시합니다. SDK 로드는 실제 모델 연결 검증을 뜻하지 않습니다. setup은 OMP 로그인이나 연구 작업을 시작하지 않습니다.
 
@@ -88,10 +105,10 @@ wb
 프로젝트마다 다음 영속 자료를 `<project>/.wb/`에 보관합니다.
 
 - `tasks.sqlite3`, `records.sqlite3`, `important-logs/`, `raw-logs/`, `backend.log`
-- `workflow/`와 Workbench 전용 OMP 설정·대화 session
+- `workflow/`, `agent-runtime.json`과 역할·엔진별 설정 및 대화 세션
 - 프로젝트 marker와 backend 기록
 
-각 프로젝트의 `.wb/`는 서로 다른 이력과 OMP 대화를 유지합니다. socket과 재생성 가능한 cache는 별도 private runtime 위치에 있어 `.wb/`를 공유하지 않습니다. 프로그램 assets와 내장 skills도 설치본에서 읽으며 연구 프로젝트로 복사하지 않습니다. raw log 보관 설정은 별도 정책을 따르고, 이 안내가 rotation을 켜거나 기존 로그를 변경하지 않습니다.
+각 프로젝트의 `.wb/`에 엔진별 대화와 작업 이력을 보관합니다. socket과 재생성 가능한 cache는 별도 private runtime 위치에 있어 `.wb/`를 공유하지 않습니다. 프로그램 assets와 내장 skills도 설치본에서 읽으며 연구 프로젝트로 복사하지 않습니다. raw log 보관 설정은 별도 정책을 따르고, 이 안내가 rotation을 켜거나 기존 로그를 변경하지 않습니다.
 
 ## 자주 쓰는 명령
 

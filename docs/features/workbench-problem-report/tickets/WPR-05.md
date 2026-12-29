@@ -18,7 +18,7 @@ frozen combined candidate with WPR-U1/U2 required local checks and independent r
 
 ## 검증 요구
 
-G-07/08와 이전 gate의 현재 candidate coverage를 확인한다. actual skill reasoning과 scripted wiring evidence를 별개로 보고한다. fresh reviewer와 별도 security reviewer, deterministic secret scan, independent tests, integration delta review 및 Root final checks를 포함한다. 새 test harness는 python3 -m unittest tests.integration.live_workbench_report 경로로 실행 가능하게 한다. graphify update는 실제 제품 code 변경 후 implement에서 수행한다.
+G-07/08와 이전 gate의 현재 candidate coverage를 확인한다. actual skill reasoning과 scripted wiring evidence를 별개로 보고한다. fresh reviewer와 별도 security reviewer, deterministic secret scan, independent tests, integration delta review 및 Root final checks를 포함한다. 새 test harness는 python3 -m unittest tests.integration.live_workbench_report 경로로 실행 가능하게 한다.
 
 필수 independent test_designer와 fresh reviewer는 PLAN의 verification unit 경계를 따른다.
 Root가 실제 candidate와 근거를 확인한 뒤 의존성 gate를 연다. 이 문서는 통과 증거가 아니다.

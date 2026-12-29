@@ -274,6 +274,13 @@ class LaunchPlan:
     omp_version: str
     bridge_extension: str
     omp_args: tuple[str, ...] = field(default_factory=tuple)
+    pi: str | None = None  # Direct constructor remains the explicit OMP test seam.
+    pi_version: str | None = None
+    worker_model: str | None = None
+    manager_engine: str = "omp"
+    manager_model: str | None = None
+    manager_profile: str | None = None
+    worker_profile: str | None = None
 
     def to_argv(self) -> list[str]:
         argv = ["--shell-kind", self.shell.kind, "--shell-path", self.shell.executable,
@@ -281,6 +288,16 @@ class LaunchPlan:
                 "--bridge-extension", self.bridge_extension]
         for item in self.omp_args:
             argv.append(f"--omp-arg={item}")
+        if self.pi is not None:
+            argv.extend(["--pi", self.pi, "--pi-version", self.pi_version or ""])
+            if self.worker_model is not None:
+                argv.extend(["--worker-model", self.worker_model])
+        if self.manager_engine != "omp":
+            argv.extend(["--manager-engine", self.manager_engine])
+        for flag, value in (("--manager-model", self.manager_model), ("--manager-profile", self.manager_profile),
+                            ("--worker-profile", self.worker_profile)):
+            if value is not None:
+                argv.extend([flag, value])
         return argv
 
 
@@ -292,9 +309,9 @@ def choose_shell(environment: Mapping[str, str]) -> ShellChoice:
         raise StartRequirementError(SHELL_REQUIREMENTS.format(path=path)) from exc
 
 
-def omp_version(omp: str, timeout: float = 15.0) -> str:
+def omp_version(omp: str, timeout: float = 15.0, *, environment: Mapping[str, str] | None = None) -> str:
     try:
-        result = subprocess.run([omp, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+        result = subprocess.run([omp, "--version"], env=environment, stdin=subprocess.DEVNULL, capture_output=True,
                                 text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StartRequirementError(f"cannot run '{omp} --version': {exc}") from exc
@@ -305,9 +322,49 @@ def omp_version(omp: str, timeout: float = 15.0) -> str:
 
 
 def build_plan(environment: Mapping[str, str], *, omp: str | None = None,
-               omp_args: Sequence[str] = (), bridge_extension: str | None = None) -> LaunchPlan:
+               omp_args: Sequence[str] = (), bridge_extension: str | None = None,
+               pi: str | None = None, worker_model: str | None = None,
+               manager_engine: str = "omp", manager_model: str | None = None,
+               manager_profile: str | None = None, worker_profile: str | None = None) -> LaunchPlan:
     """Check every start requirement before any backend process is created."""
     shell = choose_shell(environment)
+    from workbench.backend.agent_profiles import resolve_profile
+    from workbench.backend.pi_runtime import resolve_pi, validate_model
+    manager_engine = manager_engine or "omp"
+    if manager_engine not in ("omp", "pi"):
+        raise StartRequirementError("Manager engine must be pi or omp.")
+    if manager_engine == "pi":
+        if omp or omp_args:
+            raise StartRequirementError("OMP options require --manager-engine omp.")
+        candidate, version, extra = "", "", ()
+    else:
+        candidate, version, extra = _omp_requirements(omp, omp_args, environment)
+    extension = Path(bridge_extension or environment.get(BRIDGE_EXTENSION_ENV) or default_bridge_extension())
+    if manager_engine == "pi" and extension == default_bridge_extension():
+        extension = extension.with_name('bridge.ts')
+    if not extension.is_file():
+        raise StartRequirementError(f"Workbench bridge extension not found: {extension}\nNo backend was started.")
+    try:
+        manager = resolve_profile(manager_profile, role="manager", engine=manager_engine, environment=environment)
+        worker = resolve_profile(worker_profile, role="worker", engine="pi", environment=environment)
+    except ValueError as exc:
+        raise StartRequirementError(str(exc)) from exc
+    if ((manager_model and manager.model and manager.model != manager_model)
+            or (worker_model and worker.model and worker.model != worker_model)):
+        raise StartRequirementError("Explicit model conflicts with the selected profile.")
+    table = load_model_table()
+    worker_model = worker_model or worker.model or table["worker"]["models"]["default"]
+    manager_model = manager_model or manager.model
+    if manager_engine == "pi" and not manager_model:
+        manager_model = table["manager"]["models"]["default"]
+    validate_model(worker_model)
+    validate_model(manager_model)
+    pi_path, pi_version = resolve_pi(environment, pi)
+    return LaunchPlan(shell, candidate, version, str(extension.resolve()), extra, pi_path, pi_version,
+                      worker_model, manager_engine, manager_model, manager_profile, worker_profile)
+
+
+def _omp_requirements(omp, omp_args, environment):
     from workbench.backend.setup import SetupError, resolve_runtime_selection
     try:
         selection = resolve_runtime_selection(omp, environment)
@@ -322,10 +379,6 @@ def build_plan(environment: Mapping[str, str], *, omp: str | None = None,
             f"Workbench needs the 'omp' executable (selected {candidate or 'not found'}). Run 'wb setup', or pass --omp/WORKBENCH_OMP.\n"
             "No backend was started.")
     candidate = os.path.abspath(candidate)
-    extension = Path(bridge_extension or environment.get(BRIDGE_EXTENSION_ENV) or default_bridge_extension())
-    if not extension.is_file():
-        raise StartRequirementError(
-            f"OMP bridge extension not found: {extension}\nNo backend was started.")
     if not default_isolation_overlay().is_file():
         raise StartRequirementError(
             f"OMP isolation overlay not found: {default_isolation_overlay()}\nNo backend was started.")
@@ -338,7 +391,7 @@ def build_plan(environment: Mapping[str, str], *, omp: str | None = None,
         version = omp_version(candidate)
     except StartRequirementError as exc:
         raise StartRequirementError(f"{exc}. Run 'wb setup'. No backend was started.") from exc
-    return LaunchPlan(shell, candidate, version, str(extension.resolve()), extra)
+    return candidate, version, extra
 
 
 def _is_profile_arg(item: str) -> bool:
@@ -382,6 +435,7 @@ def omp_command(plan: LaunchPlan, role_overlay: Path | str, append_system_prompt
         *ROLE_PROMPTS.get(selected_role, ()), RECORDS_PROMPT, append_system_prompt) if part)
     return [plan.omp, *isolation_args(role_overlay, prompt),
             *role_tool_args(selected_role), *plan.omp_args,
+            *(["--model", plan.manager_model] if selected_role == "manager" and plan.manager_model else []),
             "--extension", plan.bridge_extension]
 
 
@@ -793,7 +847,8 @@ def omp_environment(base: Mapping[str, str], plan: LaunchPlan, *, role: str, tok
 
     Profile/path overrides are always dropped; the user shell keeps them.
     """
-    env = {key: value for key, value in home_environment(base, home).items()
+    from workbench.backend.pi_runtime import without_loaders
+    env = {key: value for key, value in home_environment(without_loaders(base), home).items()
            if key not in _BRIDGE_KEYS and key not in _OMP_ENV_DROP}
     env.update({
         "WORKBENCH_INSTALL_PYTHON": sys.executable,
@@ -1112,7 +1167,8 @@ def _stop_group(process: subprocess.Popen, ref: ProcessRef | None, grace: float 
 
 
 def _rpc_exchange(process: subprocess.Popen, requests: Sequence[tuple[str, str]], deadline: float,
-                  cancel: threading.Event | None, optional: frozenset[str] = frozenset()) -> dict[str, Any]:
+                  cancel: threading.Event | None, optional: frozenset[str] = frozenset(),
+                  observations: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Send ``requests`` one at a time; an ``optional`` request that fails answers ``None``."""
     assert process.stdin is not None and process.stdout is not None
     fd = process.stdout.fileno()
@@ -1146,6 +1202,8 @@ def _rpc_exchange(process: subprocess.Popen, requests: Sequence[tuple[str, str]]
                     frame = json.loads(line)
                 except ValueError:
                     continue
+                if isinstance(frame, dict) and observations is not None and frame.get("type") == "workbench_pi_isolation":
+                    observations.append(frame)
                 if isinstance(frame, dict) and frame.get("type") == "response" and frame.get("id") in dict(requests):
                     if not frame.get("success", False):
                         if frame["id"] in optional:

@@ -1,0 +1,243 @@
+{
+  "schema_version": 1,
+  "feature_id": "agent-runtime",
+  "revision": "p1",
+  "source_brief": {
+    "path": "BRIEF.md",
+    "revision": "b1"
+  },
+  "spec": {
+    "path": "SPEC.md",
+    "revision": "s1"
+  },
+  "note": "동일 작업 공간에서 순차 통합하고 단계마다 리뷰한다.",
+  "scheduling": {
+    "max_open_child_threads": 4,
+    "max_parallel_writer_workspaces": 2,
+    "workspace_policy": "isolated_when_parallel",
+    "dependency_gate": "integrated_and_validated",
+    "on_unavailable_isolation": "serial_with_disclosure"
+  },
+  "budget_policy": {
+    "operating_estimates": "Root adjusts finite call allocations to remaining work and verification under workflow-contract section 8.",
+    "explicit_user_limits": [],
+    "note": "Populate actual user ceilings with value, unit and request reference only when specified. Retry counts are reassessment checkpoints, not approval gates. Preserve usage on resume. This template does not enforce budgets."
+  },
+  "tickets": [
+    {
+      "id": "AR-01",
+      "path": "tickets/AR-01.md",
+      "kind": "implementation",
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-01"
+      ],
+      "deliverable": "복구와 성능 기준",
+      "write_scope_hint": [
+        "src/workbench/backend/**",
+        "tests/backend/**",
+        "tests/integration/**",
+        "tests/hub/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "workbench-runtime",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "isolated_if_parallel",
+      "worker": "worker_senior"
+    },
+    {
+      "id": "AR-02",
+      "path": "tickets/AR-02.md",
+      "kind": "implementation",
+      "depends_on": [
+        "AR-01"
+      ],
+      "acceptance_ids": [
+        "AC-02"
+      ],
+      "deliverable": "Pi Worker",
+      "write_scope_hint": [
+        "src/workbench/**",
+        "omp_bridge/**",
+        "tests/**",
+        "build_support/**",
+        "pyproject.toml",
+        "MANIFEST.in"
+      ],
+      "resource_claims": [
+        {
+          "resource": "workbench-runtime",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "isolated_if_parallel",
+      "worker": "worker_senior",
+      "dependency_reasons": {
+        "AR-01": "계획 §4에서 정한 이전 단계의 검증 및 리뷰 결과를 사용한다."
+      }
+    },
+    {
+      "id": "AR-03",
+      "path": "tickets/AR-03.md",
+      "kind": "implementation",
+      "depends_on": [
+        "AR-02"
+      ],
+      "acceptance_ids": [
+        "AC-03"
+      ],
+      "deliverable": "독립 Board agent",
+      "write_scope_hint": [
+        "src/workbench/hub/**",
+        "tests/hub/**",
+        "tests/integration/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "workbench-runtime",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "isolated_if_parallel",
+      "worker": "worker_senior",
+      "dependency_reasons": {
+        "AR-02": "계획 §4에서 정한 이전 단계의 검증 및 리뷰 결과를 사용한다."
+      }
+    },
+    {
+      "id": "AR-04",
+      "path": "tickets/AR-04.md",
+      "kind": "implementation",
+      "depends_on": [
+        "AR-03"
+      ],
+      "acceptance_ids": [
+        "AC-04"
+      ],
+      "deliverable": "Pi Manager",
+      "write_scope_hint": [
+        "src/workbench/**",
+        "omp_bridge/**",
+        "tests/**",
+        "build_support/**",
+        "pyproject.toml",
+        "MANIFEST.in"
+      ],
+      "resource_claims": [
+        {
+          "resource": "workbench-runtime",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "isolated_if_parallel",
+      "worker": "worker_senior",
+      "dependency_reasons": {
+        "AR-03": "계획 §4에서 정한 이전 단계의 검증 및 리뷰 결과를 사용한다."
+      }
+    },
+    {
+      "id": "AR-05",
+      "path": "tickets/AR-05.md",
+      "kind": "integration",
+      "depends_on": [
+        "AR-04"
+      ],
+      "acceptance_ids": [
+        "AC-05"
+      ],
+      "deliverable": "통합 검증과 복귀",
+      "write_scope_hint": [
+        "tests/integration/**",
+        "docs/features/agent-runtime/RESULTS.md",
+        "README.md"
+      ],
+      "resource_claims": [
+        {
+          "resource": "workbench-runtime",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "isolated_if_parallel",
+      "worker": "worker_senior",
+      "dependency_reasons": {
+        "AR-04": "계획 §4에서 정한 이전 단계의 검증 및 리뷰 결과를 사용한다."
+      }
+    }
+  ],
+  "gate_items": [
+    {
+      "id": "G1",
+      "acceptance_ids": [
+        "AC-01"
+      ],
+      "required_evidence_level": "runtime",
+      "owner_ticket": "AR-01",
+      "requires_tickets": [
+        "AR-01"
+      ],
+      "check": "Backend 재시작 후 취소·종료·재할당과 Hub 상태를 실제 임시 프로젝트에서 확인한다. OMP stable 신뢰 검증 실패와 기존 설치 재사용을 구분하고 기존 두 OMP 프로세스의 준비 시간과 RSS를 측정한다."
+    },
+    {
+      "id": "G2",
+      "acceptance_ids": [
+        "AC-02"
+      ],
+      "required_evidence_level": "runtime",
+      "owner_ticket": "AR-02",
+      "requires_tickets": [
+        "AR-01",
+        "AR-02"
+      ],
+      "check": "프로젝트 시작과 기존 bridge 공개 도구를 통해 OMP Manager의 한 건 위임·진행·종료 보고, pause·입력 초안·재연결·중단·복구와 Pi 누락 처리를 확인한다. Worker는 Pi로 고정하고 직접 실행·수정·하위 위임·MCP를 차단한다. OMP 요약 경로를 유지한다."
+    },
+    {
+      "id": "G3",
+      "acceptance_ids": [
+        "AC-03"
+      ],
+      "required_evidence_level": "runtime",
+      "owner_ticket": "AR-03",
+      "requires_tickets": [
+        "AR-01",
+        "AR-02",
+        "AR-03"
+      ],
+      "check": "Board 등록·웹 생성·재시작과 wb-inbox에서 agent별 엔진·프로파일·세션·인증 분리 및 기존 OMP 호환, 두 엔진 동시 사용과 pane 재연결을 확인한다."
+    },
+    {
+      "id": "G4",
+      "acceptance_ids": [
+        "AC-04"
+      ],
+      "required_evidence_level": "runtime",
+      "owner_ticket": "AR-04",
+      "requires_tickets": [
+        "AR-01",
+        "AR-02",
+        "AR-03",
+        "AR-04"
+      ],
+      "check": "프로젝트별 엔진·역할 프로파일 선택, setup·doctor·기동·재시작을 OMP 없는 환경에서도 확인한다. 위임·복구·입력 초안·보고 순서와 두 조합의 요약 정책·기존 로그 조회를 검증한다."
+    },
+    {
+      "id": "G5",
+      "acceptance_ids": [
+        "AC-05"
+      ],
+      "required_evidence_level": "runtime",
+      "owner_ticket": "AR-05",
+      "requires_tickets": [
+        "AR-01",
+        "AR-02",
+        "AR-03",
+        "AR-04",
+        "AR-05"
+      ],
+      "check": "두 조합과 Board를 함께 시험한다. PLAN.md §4의 반복 성능 비교, 실제 한글 IME·다기기와 웹/TUI 입력·resize, 격리 사본에서 업그레이드·복귀, §2 인증 공유 가능성을 검증한다. 실측과 미검증 항목을 기록한다."
+    }
+  ],
+  "requirements_identity": "2b7196bb8bcf140d77b8e1882299590c7b2d0ea4003fec37fa784b9f87547112"
+}

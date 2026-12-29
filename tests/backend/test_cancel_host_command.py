@@ -339,6 +339,7 @@ class BackendWiringTests(unittest.TestCase):
         self.assertIsNotNone(backend.terminal)
         self.assertIsNotNone(backend.flow)
         self.assertEqual(backend.flow.host_commands, backend.terminal.commands_for_task)
+        self.assertEqual(backend.flow.previous_host_command, backend._previous_task_command)
 
 
 if __name__ == "__main__":

@@ -491,7 +491,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-B2",
@@ -544,7 +544,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-B3",
@@ -611,7 +611,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-B4",
@@ -668,7 +668,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고",
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고",
       "critical_assumption": "Board overlay 아래 OMP가 wb-inbox 하나만 보고 bash로 REST를 호출한다",
       "on_failed_or_inconclusive": "WBX-B5·B8·B9 보류, 사용자 결정",
       "rerun_note": "2026-10-27 1차 inconclusive(로그인 사용 불가, INCIDENT-20261027-omp-login.md). WBX-B12 뒤 사용자 실제 로그인으로 재실행, OMP log 보존(WBX-D33)."
@@ -741,7 +741,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-B6",
@@ -850,7 +850,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-B8",
@@ -925,7 +925,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-B9",
@@ -1034,7 +1034,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-B12",
@@ -1095,7 +1095,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-C0",
@@ -1302,7 +1302,7 @@
         "WBX-AC-22",
         "WBX-AC-23"
       ],
-      "deliverable": "수락 기준별 증거 표, 디렉터리별 회귀, live 1회, wheel, graphify update",
+      "deliverable": "수락 기준별 증거 표, 디렉터리별 회귀, live 1회, wheel",
       "write_scope_hint": [
         "tests/integration/**"
       ],
@@ -1336,7 +1336,7 @@
       "contract_requirements": [
         "SPEC s3 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고",
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고",
       "owner": "root"
     },
     {
@@ -1488,7 +1488,7 @@
       "contract_requirements": [
         "SPEC s4 \"트랙 D\" 공개 계약·독립 기대값, BRIEF r0.5 WBX-D44~D48·D54~D58"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-D2",
@@ -1586,7 +1586,7 @@
         "WBX-AC-37",
         "WBX-AC-38"
       ],
-      "deliverable": "task-inbox USAGE §7·§8·§10.3 재작성, 개정 주석 확인·CONTEXT.md 표시 제거, AC-24~38 증거 표, 디렉터리별 회귀, graphify update",
+      "deliverable": "task-inbox USAGE §7·§8·§10.3 재작성, 개정 주석 확인·CONTEXT.md 표시 제거, AC-24~38 증거 표, 디렉터리별 회귀",
       "write_scope_hint": [
         "docs/features/task-inbox/USAGE.md",
         "docs/features/task-inbox/BRIEF.md",
@@ -1626,7 +1626,7 @@
       "contract_requirements": [
         "SPEC s4 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고",
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고",
       "owner": "root"
     },
     {
@@ -1684,7 +1684,7 @@
       "contract_requirements": [
         "SPEC s5 \"Board shell 결정\", BRIEF r0.6 WBX-D68·D69"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-E1",
@@ -1755,7 +1755,7 @@
       "contract_requirements": [
         "SPEC s5 \"트랙 E\" ui_v1 덧붙이기·시험, BRIEF r0.6 WBX-D59~D61·D65"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-E2",
@@ -1831,7 +1831,7 @@
       "contract_requirements": [
         "SPEC s5 \"트랙 E\" Hub 중계·endpoint·API·감사·보안·실패, BRIEF r0.6 WBX-D60~D63·D65~D67"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고"
     },
     {
       "id": "WBX-E3",
@@ -1925,7 +1925,7 @@
         "WBX-AC-46",
         "WBX-AC-47"
       ],
-      "deliverable": "task-inbox USAGE §6·§7·§8·§10.3, core-workbench SPEC:211 주석, CONTEXT.md 용어, r0.6 개정 주석 확인, AC-39~47 증거 표, 디렉터리별 회귀, graphify update",
+      "deliverable": "task-inbox USAGE §6·§7·§8·§10.3, core-workbench SPEC:211 주석, CONTEXT.md 용어, r0.6 개정 주석 확인, AC-39~47 증거 표, 디렉터리별 회귀",
       "write_scope_hint": [
         "docs/features/task-inbox/USAGE.md",
         "docs/features/task-inbox/BRIEF.md",
@@ -1965,7 +1965,7 @@
       "contract_requirements": [
         "SPEC s5 공개 계약·독립 기대값"
       ],
-      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude graphify-out/, .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고",
+      "isolated_run_note": "CLAUDE.md sandbox 규칙; checkpoint·hash manifest exclude .workflow/, .worktrees/, .venv/, 격리 home·캐시; 전후 du -sh 보고",
       "owner": "root"
     }
   ],

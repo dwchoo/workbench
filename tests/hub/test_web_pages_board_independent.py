@@ -1156,6 +1156,7 @@ class BoardWorkspaceChromeTests(unittest.TestCase):
             self.assertEqual(len([t for t in self.hub.terminals() if t['kind'] == 'agent']), agents_before)
             # raise it and create from the panel: the new agent is a visible widget at once, named agent-N
             await submit('3', '10')
+            await page.eval("document.getElementById('board-agent-engine').value = 'omp'")
             await page.eval("document.getElementById('board-new-agent').click()")
             await page.wait_for("document.querySelectorAll('.board-widget').length === 4", 10)
             self.assertEqual(sorted(t['name'] for t in self.hub.terminals() if t['kind'] == 'agent'), ['agent-1', 'agent-2', 'agent-3'])
@@ -1439,7 +1440,7 @@ class BoardWorkspaceChromeTests(unittest.TestCase):
             await page.eval("document.getElementById('board-confirm-ok').click()")
             await page.wait_for(f"document.querySelector('li.panel-row[data-terminal=\"{a1['id']}\"] .panel-state').textContent === '중지됨'", 10)
             row = await page.eval(f"[...document.querySelector('li.panel-row[data-terminal=\"{a1['id']}\"]').querySelectorAll('button')].map(b => b.textContent)")
-            self.assertEqual(row, ['숨기기', '시작', '이름 바꾸기', '삭제'])
+            self.assertEqual(row, ['숨기기', '시작', '선택한 설정으로 시작', '이름 바꾸기', '삭제'])
             # reload while stopped: a stopped agent is NOT started by opening the page (WBX-D56), and shows 중지됨 — 시작
             await page.reload()
             await page.wait_for(f"!!document.querySelector('.board-widget[data-terminal=\"{a1['id']}\"] .cover-text')")

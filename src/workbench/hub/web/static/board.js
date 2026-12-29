@@ -58,6 +58,7 @@ function main() {
   const shell = byId("board-shell");
   const panelEl = byId("board-panel");
 
+  let profiles = { pi: [], omp: [] };
   let terminals = []; // the Hub's list (agents first), kept fresh by the poll, WebSocket state messages and actions
   let projects = []; // the registered projects with their three pane views (GET /api/board `projects`, WBX-E3)
   let paneIndex = new Map(); // pane id -> pane view, from `projects`
@@ -154,6 +155,9 @@ function main() {
       terminals = json.terminals || [];
     }
     options = json.options || options;
+    if (json.profiles_error) showNotice("profiles.toml 형식과 파일 권한을 확인하세요.");
+    profiles = json.profiles || { pi: [], omp: [] };
+    renderProfiles();
     setProjects(json.projects);
     settleActions();
     widgets = reconcileWidgets(useStored ? widgets : null, created);
@@ -200,13 +204,14 @@ function main() {
   function createWidget(view) {
     const dot = h("span", { class: "dot" });
     const name = h("span", { class: "widget-name" });
+    const runtime = h("span", { class: "agent-runtime" });
     const others = h("span", { class: "widget-others" });
     const status = h("span", { class: "widget-status" });
     const hide = h("button", { class: "btn btn-sm widget-hide", text: "숨기기", attrs: { type: "button" } });
     const close = h("button", { class: "btn btn-sm widget-close", text: "×", attrs: { type: "button" } });
     const paneId = Pane.parsePaneId(view.id);
     const size = paneId ? h("span", { class: "widget-size" }) : null;
-    const bar = h("div", { class: "widget-bar" }, dot, name, others, size, status, hide, close);
+    const bar = h("div", { class: "widget-bar" }, dot, name, runtime, others, size, status, hide, close);
     // A project pane widget (WBX-E3): a row with the note (Ctrl-d notice, refusals, results) and the action buttons.
     const note = paneId ? h("span", { class: "widget-note", attrs: { role: "status" } }) : null;
     const paneButtons = new Map();
@@ -243,7 +248,7 @@ function main() {
     const fit = new FitAddonClass();
     term.loadAddon(fit);
     term.open(host);
-    const rec = { id: view.id, el, bar, body, host, term, fit, dot, name, others, status, hide, close, cover, coverText, coverAction,
+    const rec = { id: view.id, el, bar, body, host, term, fit, dot, name, runtime, others, status, hide, close, cover, coverText, coverAction,
       coverLink, size, note, paneButtons, pane: paneId ? paneId.pane : null, input: Pane.newInput(), noteText: "",
       handle, socket: null, timers: {}, lastSize: null, state: initialState({ csrf, terminal: view.id }), coverKey: "" };
     live.set(view.id, rec);
@@ -524,6 +529,7 @@ function main() {
       return;
     }
     rec.name.textContent = view.name;
+    rec.runtime.textContent = Panel.runtimeText(view);
     rec.dot.className = `dot ${DOT_CLASS[Panel.rowModel(view, { narrow, widgets, chosen }).dot]}`.trim();
     rec.others.textContent = Panel.othersText(desc.others);
     const connection = desc.connection && rec.state.phase !== "attached" ? ` · ${desc.connection}` : "";
@@ -636,11 +642,16 @@ function main() {
       renameRow(row, view);
       return row;
     }
-    top.append(h("span", { class: "panel-name", text: view.name }), h("span", { class: "panel-state", text: model.stateText }));
+    top.append(h("span", { class: "panel-name", text: view.name }), h("span", { class: "agent-runtime", text: Panel.runtimeText(view) }),
+      h("span", { class: "panel-state", text: model.stateText }));
     row.append(top);
     const actions = h("div", { class: "panel-actions" });
     actions.append(rowButton(model.toggle.label, () => onToggle(view, model.toggle.kind), { disabled: model.toggle.disabled, aria: `${view.name} ${model.toggle.label}` }));
     if (model.run) actions.append(rowButton(model.run.label, () => runTerminal(model.run.action, view.id), { disabled: model.run.disabled, aria: `${view.name} ${model.run.label}` }));
+    if (model.run?.action === "start" && view.kind === "agent") {
+      actions.append(rowButton("선택한 설정으로 시작", () => runTerminal("start", view.id, true),
+        { disabled: model.run.disabled, aria: `${view.name} 선택한 설정으로 시작` }));
+    }
     actions.append(rowButton("이름 바꾸기", () => { renaming = { id: view.id, error: null, saving: false }; renderPanel(); }, { disabled: !model.canRename, aria: `${view.name} 이름 바꾸기` }));
     if (view.kind === "agent") actions.append(rowButton("삭제", () => runTerminal("delete", view.id), { disabled: !model.canDelete, danger: true, aria: `${view.name} 삭제` }));
     else actions.append(rowButton("닫기", () => runTerminal("close", view.id), { disabled: !model.canClose, danger: true, aria: `${view.name} 닫기` }));
@@ -734,11 +745,17 @@ function main() {
   // ---- actions on terminals -----------------------------------------------------------------------------------
   // The action shows as in progress from the moment it is sent (중지 중…, 삭제 중…); a 202 answer keeps it until the
   // Hub lists the terminal not busy (its WebSocket state or the list) or the terminal is gone.
-  async function runTerminal(action, id) {
+  async function runTerminal(action, id, changeRuntime = false) {
     const view = viewOf(id);
     if (!view || pending.has(id)) return;
     const onSend = () => { pending.set(id, { action, accepted: false }); renderAll(); };
-    const result = await Panel.terminalAction(api, action, view, { confirm: askConfirm, onSend });
+    const selection = changeRuntime ? runtimeSelection() : null;
+    if (changeRuntime) {
+      if (!selection) return;
+      const label = Panel.runtimeText({ ...view, ...selection });
+      if (!(await askConfirm(`${view.name}을 ${label} 설정으로 시작합니다. 기존 세션은 엔진별로 보관됩니다.`))) return;
+    }
+    const result = await Panel.terminalAction(api, action, view, { confirm: askConfirm, onSend, selection });
     if (result.cancelled) return;
     const kept = pending.has(id) ? Panel.pendingAfterReply(pending.get(id), result) : null;
     if (kept) pending.set(id, kept);
@@ -772,8 +789,19 @@ function main() {
     refresh();
   }
 
+  function runtimeSelection() {
+    const engine = byId("board-agent-engine").value;
+    if (!["pi", "omp"].includes(engine)) {
+      showNotice("엔진은 Pi 또는 OMP를 선택하세요.");
+      return null;
+    }
+    return { engine, profile: byId("board-agent-profile").value || null };
+  }
+
   async function create(kind) {
-    const result = await (kind === "agent" ? api.createAgent() : api.createShell());
+    const selection = kind === "agent" ? runtimeSelection() : null;
+    if (kind === "agent" && !selection) return;
+    const result = await (kind === "agent" ? api.createAgent(selection) : api.createShell());
     if (result.unauthorized) { toLogin(); return; }
     if (!result.ok) { showNotice(Panel.errorText(result)); return; }
     const view = result.json.terminal;
@@ -785,6 +813,18 @@ function main() {
     sync();
     refresh();
   }
+  function renderProfiles() {
+    const select = byId("board-agent-profile");
+    const selected = select.value;
+    const names = profiles[byId("board-agent-engine").value] || [];
+    select.replaceChildren(h("option", { text: "기본 프로파일", attrs: { value: "" } }),
+      ...names.map((name) => h("option", { text: name, attrs: { value: name } })));
+    select.value = names.includes(selected) ? selected : "";
+  }
+  byId("board-agent-engine").addEventListener("change", () => {
+    byId("board-agent-profile").value = "";
+    renderProfiles();
+  });
   byId("board-new-agent").addEventListener("click", () => create("agent"));
   byId("board-new-shell").addEventListener("click", () => create("shell"));
   byId("board-reset-layout").addEventListener("click", () => {

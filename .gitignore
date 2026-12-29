@@ -4,8 +4,7 @@ __pycache__/
 /.codex-swarm/
 /.worktrees/
 
-# Regenerable output and local workflow evidence; tracked records remain tracked.
-/graphify-out/
+# Local workflow evidence; tracked records remain tracked.
 /.workflow/
 /.venv/
 

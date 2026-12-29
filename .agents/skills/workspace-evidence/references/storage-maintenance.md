@@ -1,12 +1,12 @@
 # Local workflow storage maintenance
 
-Generated runtime homes and graph outputs are not checkpoint inputs. Pass
-`exclude: [".workflow", "graphify-out"]` for source recovery snapshots. If specific
+Generated runtime homes are not checkpoint inputs. Pass
+`exclude: [".workflow"]` for source recovery snapshots. If specific
 operational evidence must be observed, select its individual files separately.
 The shared helper rejects checkpoints with more than 32 MiB of unique recovery
 bytes. It never silently omits a file to meet this limit.
 
-Check `du -sh .workflow graphify-out` before a fresh isolated run. Repository
+Check `du -sh .workflow` before a fresh isolated run. Repository
 guidance sets a 10 GiB operational threshold for `.workflow`: clean stopped
 regenerable caches before starting another run, and report remaining oversized
 items if cleanup is insufficient. This is owner guidance, not an automatic runner

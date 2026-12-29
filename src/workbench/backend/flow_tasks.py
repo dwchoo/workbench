@@ -518,6 +518,8 @@ class TaskFlow:
         # CS-08: the commands of a Task that have not ended (the terminal service's; set by the backend); computed
         # when a view or the cancel response is built and never written to the ledger
         self.host_commands: Callable[[str], list[dict[str, Any]]] | None = None
+        # Previous commands bind cancel confirmation but never enter current-command stop.
+        self.previous_host_command: Callable[[str], dict[str, Any] | None] = lambda _task_id: None
         # CS-09: the stop registry (set by the backend). A running experiment's host command is registered in it as
         # ``command_id = run_id`` (owner ``manager``) and reported ended when the runner observed its exit.
         self.command_stop: CommandStopService | None = None
@@ -889,7 +891,17 @@ class TaskFlow:
             # not stop a command, so the response lists the Task's commands that still run. An experiment's
             # ``cancel_requested`` always has its running command (its detail says how to stop it). A repeated
             # cancel of an already closed Task (``rejected: task_closed``) lists them the same way (additive).
-            extra = self._host_command_fields(result.get("task_id") or request.args["task_id"])
+            task_id = result.get("task_id") or request.args["task_id"]
+            extra = self._host_command_fields(task_id)
+            try:
+                previous = self.previous_host_command(task_id)
+                if previous is not None:
+                    extra["previous_host_command"] = previous
+                    extra["previous_host_command_note"] = (
+                        "The previous command may still run. Read workbench_status and use stop_survivor "
+                        "only for a verified survivor with a reason.")
+            except Exception:
+                extra["previous_host_command_unavailable"] = True
             if extra["host_commands"] and result["status"] != "cancel_requested":
                 extra["host_command_note"] = HOST_COMMAND_NOTE
             decision = replace(decision, result={**result, **extra})
@@ -1498,6 +1510,8 @@ class TaskFlow:
         confirmed command that still runs gets the user's stop."""
         with self._lock:
             running = self._running_command_id(task_id)
+            previous = self.previous_host_command(task_id) if running is None else None
+            confirmed_command = running if running is not None else (previous or {}).get("command_id")
             task = self.tasks.get(task_id)
             if task is None:
                 return rejected("task_changed", detail="task_id: no such Task", task_status=None, command_id=None)
@@ -1505,9 +1519,9 @@ class TaskFlow:
                 # asked again: the same answer, nothing more (no second record, no second stop)
                 return {"status": "accepted", "cancel": "cancelled" if task.status == "closed" else "cancel_requested",
                         "stop": None, "repeat": True}
-            if task.status != expect.get("status") or running != expect.get("command_id"):
+            if task.status != expect.get("status") or confirmed_command != expect.get("command_id"):
                 return rejected("task_changed", detail=USER_CANCEL_CHANGED_DETAIL, task_status=task.status,
-                                command_id=running)
+                                command_id=confirmed_command)
             record = {"by": "user", "message": (reason or USER_CANCEL_MESSAGE)[:SUMMARY_MAX], "at": _now(),
                       "request_id": request_id}
             if task.status == "closed":

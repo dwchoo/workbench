@@ -25,6 +25,18 @@ import time
 import uuid
 
 argv = sys.argv[1:]
+if "auth" in argv and "check" in argv and "--no-refresh" in argv:
+    # The fixture is both the Manager and Worker peer. It never reads a real account.
+    sys.exit(0)
+if os.environ.get("WORKBENCH_PI_ISOLATION_PROBE") == "1":
+    print(json.dumps({"type": "workbench_pi_isolation", "tools": [
+        "terminal", "to_manager", "workbench_records", "workbench_logs"], "contextFiles": []}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        print(json.dumps({"type": "response", "id": request["id"], "success": True,
+                          "data": {"commands": [{"source": "skill", "name": "skill:to-manager"}]}}),
+              flush=True)
+    sys.exit(0)
 if argv[:1] == ["--version"]:
     print("omp/18.2.10")
     sys.exit(0)

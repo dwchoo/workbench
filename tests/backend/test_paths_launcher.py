@@ -122,9 +122,14 @@ class StartRequirementTests(unittest.TestCase):
         with self.assertRaises(StartRequirementError):
             launcher.build_plan({"PATH": shells, "HOME": str(home)}, omp=str(fake_omp),
                                 bridge_extension=str(self.root / "none.ts"))
+        fake_pi = self.root / "pi"
+        fake_pi.write_text("#!/bin/sh\necho 1.0-fixture\n")
+        fake_pi.chmod(0o700)
         plan = launcher.build_plan({"PATH": shells, "HOME": str(home),
                                     "WORKBENCH_OMP_ARGS": "--no-session --model 'a b'"},
-                                   omp=str(fake_omp))
+                                   omp=str(fake_omp), pi=str(fake_pi))
+        self.assertEqual(plan.pi, str(fake_pi))
+        self.assertEqual(plan.pi_version, "1.0-fixture")
         self.assertEqual(plan.omp_version, "omp/0.0-test")
         self.assertEqual(plan.omp_args, ("--no-session", "--model", "a b"))
         self.assertTrue(Path(plan.bridge_extension).is_file())

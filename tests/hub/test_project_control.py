@@ -113,7 +113,7 @@ class ProjectSandbox:
         self.fake = self.base / 'omp'
         self.fake.write_text(f'#!{sys.executable}\n' + FAKE_OMP.read_text())
         self.fake.chmod(0o700)
-        self.env = {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'SHELL': '/usr/bin/bash', 'LANG': 'C.UTF-8',
+        self.env = {"WORKBENCH_PI": str(self.fake), 'PATH': '/usr/bin:/bin', 'HOME': str(home), 'SHELL': '/usr/bin/bash', 'LANG': 'C.UTF-8',
                     'TERM': 'xterm-256color', 'PYTHONPATH': str(REPO / 'src'), 'PYTHONDONTWRITEBYTECODE': '1',
                     'WORKBENCH_HUB_AUTOSTART': '0', 'WORKBENCH_OMP': str(self.fake),
                     'XDG_RUNTIME_DIR': str(self.run),

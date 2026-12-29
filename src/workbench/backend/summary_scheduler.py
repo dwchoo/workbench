@@ -211,6 +211,19 @@ class SummarySourceCollector:
             raise SummaryDeferred("raw_missing")
 
 
+def reconcile_summary_requests(journal: Any) -> None:
+    """Classify interrupted sends on every engine, without dispatching new work."""
+    after = None
+    while rows := journal.list_unresolved_summary_requests(after=after):
+        for row in rows:
+            request_id = row["request"]["requestId"]
+            if row["state"] == "prepared":
+                journal.record_summary_state(request_id, "not_sent", detail="restart before dispatch ownership")
+            elif row["state"] == "sending":
+                journal.record_summary_state(request_id, "unknown", detail="restart dispatch outcome unknown")
+        after = rows[-1]["request"]["requestId"]
+
+
 class SummaryScheduler:
     def __init__(self, *, repository_factory: Callable[[], Any], adapter: SDKSummaryAdapter,
                  subject_log: Callable[[], Any], collector: SummarySourceCollector,
@@ -235,15 +248,7 @@ class SummaryScheduler:
 
     def _reconcile(self) -> None:
         with self.repository_factory() as journal:
-            after = None
-            while rows := journal.list_unresolved_summary_requests(after=after):
-                for row in rows:
-                    request_id = row["request"]["requestId"]
-                    if row["state"] == "prepared":
-                        journal.record_summary_state(request_id, "not_sent", detail="restart before dispatch ownership")
-                    elif row["state"] == "sending":
-                        journal.record_summary_state(request_id, "unknown", detail="restart dispatch outcome unknown")
-                after = rows[-1]["request"]["requestId"]
+            reconcile_summary_requests(journal)
             self._apply_outcomes(journal)
 
     def _apply_outcomes(self, journal: Any) -> None:

@@ -18,6 +18,10 @@
 .panel-name { font-weight: 700; overflow-wrap: anywhere; }
 .panel-note { margin-left: 0.4rem; }
 .panel-state, .panel-note { color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+.panel-runtime { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin-block: 0.5rem; }
+.panel-runtime select { max-width: 100%; font: inherit; color: inherit; background: var(--bg); }
+.agent-runtime { color: var(--muted); font-size: 0.78rem; max-width: 42%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-runtime:empty { display: none; }
 .panel-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; }
 .panel-create { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.4rem; }
 .panel-limits { display: grid; gap: 0.4rem; }

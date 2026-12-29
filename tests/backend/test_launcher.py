@@ -13,17 +13,19 @@ class SDKEntryLauncherTests(unittest.TestCase):
     def test_default_launch_plan_uses_the_shipped_static_sdk_entry(self):
         with patch.object(launcher, "choose_shell", return_value=ShellChoice("bash", "/bin/bash")), \
                 patch.object(launcher, "omp_version", return_value="fixture-version"):
-            plan = launcher.build_plan({}, omp=sys.executable)
+            plan = launcher.build_plan({}, omp=sys.executable, pi=sys.executable)
         entry = launcher.default_bridge_extension()
         self.assertTrue(entry.is_file())
         self.assertEqual(entry.name, "entry.ts")
         self.assertEqual(plan.bridge_extension, str(entry.resolve()))
+        self.assertEqual(plan.pi, sys.executable)
+        self.assertEqual(plan.pi_version, "fixture-version")
 
     def test_explicit_bridge_override_is_preserved(self):
         bridge = launcher.default_bridge_extension().with_name("bridge.ts")
         with patch.object(launcher, "choose_shell", return_value=ShellChoice("bash", "/bin/bash")), \
                 patch.object(launcher, "omp_version", return_value="fixture-version"):
-            plan = launcher.build_plan({}, omp=sys.executable, bridge_extension=str(bridge))
+            plan = launcher.build_plan({}, omp=sys.executable, pi=sys.executable, bridge_extension=str(bridge))
         self.assertEqual(plan.bridge_extension, str(bridge.resolve()))
 
     def test_manager_summary_selection_reuses_worker_default_and_strips_ambient_selection(self):

@@ -779,7 +779,7 @@ class ProductModel:
         view.skipped_bytes += pending - len(tail)
         now = time.monotonic()
         view.catchup_until = now + CATCHUP_NOTE_SECONDS
-        self.notice = (f"[{TITLES[pane]}] 출력 따라잡음: {pending - len(tail)} bytes 건너뜀"
+        self.notice = (f"[{self._pane_name(pane)}] 출력 따라잡음: {pending - len(tail)} bytes 건너뜀"
                        + (" · 복사 건너뜀" if copy_lost and pane in OSC52_PANES else "")
                        + (" · scroll 보기는 live로 복귀" if dropped else ""))
         view.nudge_due = True
@@ -846,7 +846,7 @@ class ProductModel:
                                          ClientType.RESTART_PANE: "재시작", ClientType.KILL_PANE: "강제 종료",
                                          ClientType.PAUSE: "일시정지", ClientType.RESUME: "재개",
                                          ClientType.STOP_COMMAND: "명령 중지"}.get(kind, str(kind.value if kind else "요청"))
-        target = f" [{TITLES[pane]}]" if pane else ""
+        target = f" [{self._pane_name(pane)}]" if pane else ""
         text = f"{what} 거부{target}: {header.get('reason')}: {header.get('detail') or ''}".rstrip(": ")
         held = self._held_reasons(header)
         if held:
@@ -1580,7 +1580,7 @@ class ProductModel:
         if pane not in OSC52_PANES or self._replaying:
             return
         if body is None:
-            self.notice = f"[{TITLES[pane]}] 복사 거부: 1 MiB를 넘음"
+            self.notice = f"[{self._pane_name(pane)}] 복사 거부: 1 MiB를 넘음"
             return
         selection, sep, data = body.partition(b";")
         if not sep or not set(selection) <= _OSC52_SELECTIONS or data == b"?":
@@ -1592,9 +1592,9 @@ class ProductModel:
         if not decoded:
             return
         if len(decoded) > MAX_COPY_BYTES:
-            self.notice = f"[{TITLES[pane]}] 복사 거부: 1 MiB를 넘음 ({len(decoded)} bytes)"
+            self.notice = f"[{self._pane_name(pane)}] 복사 거부: 1 MiB를 넘음 ({len(decoded)} bytes)"
             return
-        self._copy(decoded, f"[{TITLES[pane]}] 복사됨: {len(decoded.decode('utf-8', 'replace'))}자")
+        self._copy(decoded, f"[{self._pane_name(pane)}] 복사됨: {len(decoded.decode('utf-8', 'replace'))}자")
 
     def take_output(self) -> bytes:
         """Terminal bytes queued for the app loop to write (OSC 52 copy); empty when there are none."""
@@ -1685,7 +1685,7 @@ class ProductModel:
         self._views.pop(pane)
         if self._mode is pane:
             self._mode = None
-        self.notice = f"[{TITLES[pane]}] 출력 기록이 초기화되어 live로 복귀"
+        self.notice = f"[{self._pane_name(pane)}] 출력 기록이 초기화되어 live로 복귀"
         return True
 
     def _sync_scroll(self) -> None:
@@ -1893,7 +1893,7 @@ class ProductModel:
         self.zoom = None if self.zoom is not None else self.focus
         self.layout_dirty = True
         self._relayout()
-        self.notice = f"[{TITLES[self.zoom]}] 확대 — prefix z 로 복원" if self.zoom is not None else "확대 해제"
+        self.notice = f"[{self._pane_name(self.zoom)}] 확대 — prefix z 로 복원" if self.zoom is not None else "확대 해제"
 
     def reset_layout(self) -> None:
         """prefix =: default split, no zoom."""
@@ -2048,6 +2048,16 @@ class ProductModel:
             lines.append(current)
         return lines
 
+    def _pane_name(self, pane: PaneId) -> str:
+        """Use the attached Backend's engines. Older snapshots retain the original names."""
+        backend = self.state.get("backend") or {}
+        engines = backend.get("engines") or {}
+        if pane is PaneId.WORKER_OMP and engines.get("worker") == "pi":
+            return "WORKER PI"
+        if pane is PaneId.MANAGER_OMP and engines.get("manager") == "pi":
+            return "MANAGER PI"
+        return TITLES[pane]
+
     def pane_title(self, pane: PaneId) -> str:
         extra = ""
         if pane is PaneId.HOST_SHELL:
@@ -2062,7 +2072,7 @@ class ProductModel:
             where = f"live보다 {offset}줄 위/{history}" if offset else f"live 끝/{history}"
             scroll = f" [SCROLL {where}]"
         zoom = " [ZOOM]" if pane is self.zoom else ""
-        return (f" {TITLES[pane]}{zoom}{scroll}{' *FOCUS*' if pane is self.focus else ''} "
+        return (f" {self._pane_name(pane)}{zoom}{scroll}{' *FOCUS*' if pane is self.focus else ''} "
                 f"{self.pane_status(pane)}{extra}{note} ")
 
     def status_lines(self) -> tuple[str, str]:
@@ -2081,7 +2091,7 @@ class ProductModel:
             age = max(0, int(self.clock() - self.last_seen))
             seen = f"{time.strftime('%H:%M:%S', time.localtime(self.last_seen))} ({age}s 전)"
         worker = self.worker_text()
-        line1 = (f"focus: {TITLES[self.focus]} | host 입력 owner: {self.shown_owner()} | "
+        line1 = (f"focus: {self._pane_name(self.focus)} | host 입력 owner: {self.shown_owner()} | "
                  f"shell mode: {mode}" + (f" | worker: {worker}" if worker else "") + f" | 자동화: {automation}")
         important_warning = self.important_log_warning()
         if important_warning:

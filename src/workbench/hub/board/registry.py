@@ -74,9 +74,14 @@ class AgentEntry:
     name: str
     home: str  # relative to ``<hub state>``: ``board-agent`` or ``board-agents/<id>``
     created_at: float
+    engine: str = "omp"
+    profile: str | None = None
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "name": self.name, "home": self.home, "created_at": self.created_at}
+        value = {"id": self.id, "name": self.name, "home": self.home, "created_at": self.created_at}
+        if self.engine != "omp" or self.profile is not None:
+            value.update(engine=self.engine, profile=self.profile)
+        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +98,14 @@ class Registry:
 
 
 # --- names ---------------------------------------------------------------------------------------
+
+def check_runtime(engine: object, profile: object) -> tuple[str, str | None]:
+    if engine not in ("pi", "omp"):
+        raise NameRefused("engine_invalid")
+    if profile is not None and (not isinstance(profile, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}", profile)):
+        raise NameRefused("profile_invalid")
+    return engine, profile
+
 
 def check_name(value: object, others: Iterable[str]) -> str:
     """The stored form of ``value`` (trimmed) or :class:`NameRefused`; ``others`` are the kind's other names."""
@@ -166,7 +179,8 @@ def _parse(path: Path, raw: bytes) -> Registry:
         raise _invalid(path, "agents is not a list")
     entries: list[AgentEntry] = []
     for item in agents:
-        if not isinstance(item, dict) or set(item) != {"id", "name", "home", "created_at"}:
+        if (not isinstance(item, dict) or not {"id", "name", "home", "created_at"} <= set(item)
+                or set(item) - {"id", "name", "home", "created_at", "engine", "profile"}):
             raise _invalid(path, "an agent entry has other fields")
         agent_id, name, home, created = item["id"], item["name"], item["home"], item["created_at"]
         if not isinstance(agent_id, str) or not _ID["agent"].match(agent_id):
@@ -179,12 +193,15 @@ def _parse(path: Path, raw: bytes) -> Registry:
         if type(created) not in (int, float) or created != created:
             raise _invalid(path, "created_at is not a number")
         try:
+            engine, profile = check_runtime(item.get("engine", "omp"), item.get("profile"))
             stored = check_name(name, [entry.name for entry in entries])
         except NameRefused as exc:
+            if exc.reason in ("profile_invalid", "engine_invalid"):
+                raise _invalid(path, f"invalid agent runtime ({exc.reason})") from None
             raise _invalid(path, f"an agent name breaks the name rule ({exc.reason})") from None
         if stored != name:
             raise _invalid(path, "an agent name has surrounding spaces")
-        entries.append(AgentEntry(agent_id, name, home, float(created)))
+        entries.append(AgentEntry(agent_id, name, home, float(created), engine, profile))
     if len(entries) > options["agent_limit"]:
         raise _invalid(path, "more agents than agent_limit")
     return Registry(Options(options["agent_limit"], options["shell_limit"]), entries)

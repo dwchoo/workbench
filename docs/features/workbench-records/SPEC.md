@@ -183,7 +183,7 @@ Independent test_designer는 승인된 동작에서 먼저 시나리오를 도�
 - 기존 설치·실행 CLI와 alias, 프로젝트 탐색·명시 data-dir·runtime 분리·역할별 자산을 재사용한다. 새 기능 때문에 프로젝트를 자동 초기화하거나 backend를 새로 실행하지 않는다.
 - 새 DB는 기존 중요 로그 정리 대상에 넣지 않는다. 기존 작업·명세·로그·raw·OMP session의 bytes/정책을 변경하는 migration은 만들지 않는다.
 - 기존 `migrate.py`에 신규 records DB와 journal의 알려진 분류·schema/논리 내용 검증·복사 보존만 확장한다. 기존 stopped-owner·원본 보존·대상 충돌 거절은 그대로다. Source에 record가 없던 경우의 이관도 유지한다. 이관 대상의 실제 project binding과 기록 조회를 검증한다. 사용자 상태를 실제로 이관하는 실행 권한은 없다.
-- Raw rotation 활성화·기존 로그 삭제·프로그램 게시/배포·commit은 별도 권한이다. `.workflow/`·`graphify-out/`를 통째로 source/checkpoint에 넣지 않는다. 구현 후 code graph update를 수행한다.
+- Raw rotation 활성화·기존 로그 삭제·프로그램 게시/배포·commit은 별도 권한이다. `.workflow/`를 통째로 source/checkpoint에 넣지 않는다.
 
 ## 미검증 선행조건과 위임된 기술 상세
 

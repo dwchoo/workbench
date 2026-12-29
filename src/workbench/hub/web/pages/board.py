@@ -61,12 +61,18 @@ def unavailable(request: web.Request, text: str = UNAVAILABLE_TEXT) -> web.Respo
 def panel_markup() -> render.Markup:
     """The management panel's frame: the lists, the create buttons, the layout reset and the limit form. The rows are
     drawn by the script from ``GET /api/board`` (names are text there)."""
-    def section(heading: str, list_id: str, button_id: str, button: str, note_id: str) -> render.Markup:
+    def section(heading: str, list_id: str, button_id: str, button: str, note_id: str, controls: object = "") -> render.Markup:
         return render.tag("section", render.html_join([
-            render.tag("h2", heading), render.tag("ul", "", id=list_id, class_="panel-list"),
+            render.tag("h2", heading), render.tag("ul", "", id=list_id, class_="panel-list"), controls,
             render.tag("div", render.html_join([
                 render.tag("button", button, type="button", id=button_id, class_="btn btn-sm"),
                 render.tag("span", "", id=note_id, class_="panel-note")]), class_="panel-create")]))
+    runtime = render.tag("div", render.html_join([
+        render.tag("label", render.html_join(["새로 만들거나 중지된 agent에 적용할 엔진 ", render.tag("select", render.html_join([
+            render.tag("option", "엔진 선택", value=""), render.tag("option", "Pi", value="pi"),
+            render.tag("option", "OMP", value="omp")]), id="board-agent-engine")])),
+        render.tag("label", render.html_join(["프로파일 ", render.tag("select",
+            render.tag("option", "기본 프로파일", value=""), id="board-agent-profile")]))]), class_="panel-runtime")
     limits = render.tag("form", render.html_join([
         render.tag("label", render.html_join(["Board agent 한도 ", render.void(
             "input", type="number", id="board-agent-limit", name="agent_limit", min="1", max="8", inputmode="numeric")]),
@@ -85,7 +91,7 @@ def panel_markup() -> render.Markup:
         render.tag("button", "배치 초기화", type="button", id="board-reset-layout", class_="btn btn-sm"),
         render.tag("span", "이 브라우저만", class_="panel-note")]))
     return render.tag("aside", render.html_join([
-        section("Board agent", "board-agents", "board-new-agent", "새 Board agent", "board-agent-note"),
+        section("Board agent", "board-agents", "board-new-agent", "새 Board agent", "board-agent-note", runtime),
         section("Shell", "board-shells", "board-new-shell", "새 shell", "board-shell-note"),
         projects, layout, render.tag("section", render.html_join([render.tag("h2", "한도"), limits]))]),
         id="board-panel", class_="board-panel", aria_label="Board 목록")

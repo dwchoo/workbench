@@ -23,7 +23,7 @@ Seam: S3(주, 기존 T3·T6b 재사용), S1(내부 app in-process). 독립 기�
 Behavior 순서: (1) Hub env 위생 (2) shell env (3) agent env (4) 내부 listener REST·`/mcp` 404·Host 고정 (5) skill 복사 디렉터리·`mcp.json` 삭제 (6) 격리 통과 (7) MCP leak 거절 (8) 다른 skill 거절 (9) `skill_missing` (10) loopback 뺀 allow_from (11) ROLE.md 정적(TDD 예외).
 명령: `python3 tools/shm_tests.py -- env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/hub -p 'test_board_*.py'`, `-p 'test_web_pages_board.py'`, `-p 'test_hub_web_*.py'`; `python3 tools/shm_tests.py -- env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/backend -p 'test_omp_isolation*.py'`.
 독립 test_designer 필수. 초점: system key가 shell·감사·log·status·`/proc/<hub>/environ`에 없음, Board 재시작마다 key 교체, 이전 key 401.
-격리 실행 주의: 실제 Hub·OMP·isolation home을 띄운다. CLAUDE.md "테스트 실행"의 sandbox 규칙(짧은 private `XDG_RUNTIME_DIR`, temp HOME/XDG_STATE_HOME, `WORKBENCH_HUB_AUTOSTART=0`, 실행 전후 `ls /tmp/omp-workbench-<uid> | wc -l` 동일)을 지킨다. Checkpoint·hash manifest exclude: `graphify-out/`, `.workflow/`, `.worktrees/`, `.venv/`, 격리 home·캐시(`*/.omp/natives/`, Board home). 전후 `du -sh .workflow graphify-out .worktrees`를 보고한다.
+격리 실행 주의: 실제 Hub·OMP·isolation home을 띄운다. CLAUDE.md "테스트 실행"의 sandbox 규칙(짧은 private `XDG_RUNTIME_DIR`, temp HOME/XDG_STATE_HOME, `WORKBENCH_HUB_AUTOSTART=0`, 실행 전후 `ls /tmp/omp-workbench-<uid> | wc -l` 동일)을 지킨다. Checkpoint·hash manifest exclude: `.workflow/`, `.worktrees/`, `.venv/`, 격리 home·캐시(`*/.omp/natives/`, Board home). 전후 `du -sh .workflow .worktrees`를 보고한다.
 
 ## 범위 밖과 중단 조건
 

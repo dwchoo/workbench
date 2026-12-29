@@ -118,7 +118,7 @@ def _https(url: str) -> None:
         parsed = urlsplit(url)
         valid = (parsed.scheme == "https" and parsed.hostname and not parsed.username
                  and not parsed.password and not parsed.fragment and parsed.port in (None, 443)
-                 and (parsed.hostname == "build.stencil.so"
+                 and (parsed.hostname in {"build.stencil.so", "dl.stencil.so"}
                       or parsed.hostname.endswith(".r2.cloudflarestorage.com")))
     except (TypeError, ValueError, AttributeError):
         valid = False

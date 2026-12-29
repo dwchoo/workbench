@@ -16,9 +16,18 @@ CACHES = ('omp-root/cache', 'omp-root/run', 'omp-root/bun-transpiler-cache',
           'omp-root/agent/models.db', 'omp-root/agent/skill-descriptions.db', 'workflow/worktrees')
 
 
+PI_DIRS = frozenset(
+    path
+    for role in ('worker', 'manager', 'board')
+    for path in (f'pi-{role}', f'pi-{role}/agent', f'pi-{role}/sessions')
+)
+
+
 def excluded(key):
     path = Path(key)
     name = path.name.lower()
+    if str(path.parent) in PI_DIRS and name in ('models.json', 'settings.json'):
+        return 'Pi provider configuration (내용·hash 미수집)'
     if name.startswith(('agent.db', 'auth.db', 'credentials.db', 'auth.json', 'credentials.json')):
         return 'credential (내용·hash 미수집)'
     if any(key == prefix or key.startswith(prefix+'/') or
@@ -40,7 +49,7 @@ def inventory(root_fd):
             if info.st_uid != os.geteuid():
                 raise DataDirError('WB snapshot에 다른 소유자의 항목이 있습니다.')
             if stat.S_ISLNK(info.st_mode):
-                if key in ('tasks.sqlite3', 'records.sqlite3', 'omp-root', 'omp-root/agent', 'omp-root/agent/sessions'):
+                if key in PI_DIRS or key in ('tasks.sqlite3', 'records.sqlite3', 'omp-root', 'omp-root/agent', 'omp-root/agent/sessions'):
                     raise DataDirError('필수 WB 데이터가 symlink여서 확인할 수 없습니다.')
                 exclusions.append({'path':key, 'reason':'symlink (대상 미수집)'})
                 continue

@@ -106,6 +106,8 @@ class AgentSpec:
     id: str
     name: str
     home: Path
+    engine: str = "omp"
+    profile: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +120,7 @@ class AgentLaunch:
     key_id: str = ""
     started_at: float = 0.0  # wall clock of prepare_agent (the Board events line)
     home: Path | None = None  # the agent's home (its ``omp-logs/board-events.log``)
+    engine: str = "omp"
 
 
 @dataclass(frozen=True, slots=True)
@@ -593,9 +596,25 @@ class BoardLauncher:
     async def prepare_agent(self, agent: AgentSpec) -> AgentLaunch:
         """Home and skill copy, a new system key, the internal listener, overlay and argv for one start of
         ``agent``."""
+        if agent.engine == "pi":
+            from .pi_board import prepare
+            return await prepare(self, agent)
+        if agent.engine != "omp":
+            raise BoardLaunchError("engine_unavailable", "Unknown Board engine")
         omp = resolve_omp(self.environment)
         prompt = role_prompt(self.config)
         model = board_model(self.config)
+        if agent.profile:
+            try:
+                from workbench.backend.agent_profiles import resolve_profile
+                profile = resolve_profile(agent.profile, role="board", engine="omp", environment=self.environment)
+                if profile.skills != (SKILL_NAME,):
+                    raise ValueError("Board profiles must use only wb-inbox")
+                model = profile.model or model
+                if profile.persona:
+                    prompt += "\n\n" + profile.persona
+            except ValueError as exc:
+                raise BoardLaunchError("profile_invalid", str(exc), message=str(exc)) from exc
         home = await self._blocking(self._home, agent.home)
         await self._blocking(self._keep_logs, agent.home, home)
         resume = await self._blocking(previous_session, home)
@@ -646,6 +665,9 @@ class BoardLauncher:
         return ShellLaunch([shell], env, str(omp_home.environment_home(self.environment)))
 
     def _check(self, started: AgentLaunch, cancel: threading.Event | None) -> str | None:
+        if started.engine == "pi":
+            from .pi_board import check
+            return check(self, started, cancel)
         omp = started.argv[0]
         try:
             version = launcher.omp_version(omp)

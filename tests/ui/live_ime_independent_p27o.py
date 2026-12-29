@@ -50,10 +50,44 @@ LIVE = os.environ.get("WB_LIVE_IME") == "1"
 PREFIX = b"\x1d"
 MAIN = "import sys; from workbench.backend.cli import main; raise SystemExit(main(sys.argv[1:]))"
 STUB = '''#!/usr/bin/env python3
-import os, sys, tty
+import json, os, sys, tty
+if "auth" in sys.argv and "check" in sys.argv:
+    sys.exit(0)
+if os.environ.get("WORKBENCH_PI_ISOLATION_PROBE") == "1":
+    print(json.dumps({"type":"workbench_pi_isolation", "tools":[
+        "to_manager", "terminal", "workbench_records", "workbench_logs"], "contextFiles":[]}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        data = {"commands":[{"source":"skill", "name":"skill:to-manager"}]} if request["type"] == "get_commands" else {}
+        print(json.dumps({"type":"response","id":request["id"],"success":True,"data":data}), flush=True)
+    sys.exit(0)
 if "--version" in sys.argv:
     print("omp/18.2.10"); sys.exit(0)
 role = os.environ.get("WORKBENCH_G3_ROLE", "?")
+import socket, threading, uuid
+sock = socket.socket(socket.AF_UNIX)
+sock.connect(os.environ["WORKBENCH_G3_BRIDGE_SOCKET"])
+session = str(uuid.uuid4())
+generation = int(os.environ["WORKBENCH_G3_GENERATION"])
+
+def send(frame):
+    sock.sendall((json.dumps(frame) + "\\n").encode())
+
+send({"kind": "hello", "protocolVersion": 1, "token": os.environ["WORKBENCH_G3_TOKEN"], "role": role,
+      "ompSessionId": session, "generation": generation, "pid": os.getpid()})
+reader = sock.makefile("rb")
+reader.readline()
+state = {"kind": "state", "role": role, "sessionId": session, "generation": generation, "idle": True,
+         "pending": False, "approvalPending": False, "inFlightToolCount": 0, "editorKnown": True, "editorEmpty": True,
+         "paused": False}
+
+def serve():
+    for line in reader:
+        frame = json.loads(line)
+        if frame.get("kind") == "probe":
+            send({"kind": "api_ack", "requestId": frame["requestId"], "status": "state", "state": state})
+
+threading.Thread(target=serve, daemon=True).start()
 tty.setraw(0)
 sys.stdout.write(f"STUB-OMP {role} ready\\r\\n> "); sys.stdout.flush()
 while True:
@@ -62,8 +96,9 @@ while True:
         break
     sys.stdout.write(f"[{role} got {data!r}]\\r\\n> "); sys.stdout.flush()
 '''
-TAP = '''import os, sys, tty
+TAP = '''import os, sys, termios, tty
 out = open(sys.argv[1], "ab", buffering=0)
+original = termios.tcgetattr(0)
 tty.setraw(0)
 os.write(1, b"TAP-READY\\r\\n")
 while True:
@@ -71,6 +106,7 @@ while True:
     if not data or b"\\x00" in data:
         out.write(data.split(b"\\x00")[0]); break
     out.write(data)
+termios.tcsetattr(0, termios.TCSANOW, original)
 os.write(1, b"TAP-DONE\\r\\n")
 '''
 
@@ -98,7 +134,8 @@ class Case:
         self.omp = root / f"omp-{label}"
         self.omp.write_text(STUB)
         self.omp.chmod(0o755)
-        self.env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": SRC, "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8",
+        self.env = {"PATH": "/usr/bin:/bin", "WORKBENCH_PI": str(self.omp),
+                    "OPENAI_API_KEY": "isolated-fixture-only", "PYTHONPATH": SRC, "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8",
                     "TERM": "xterm-256color", "HOME": str(root), "WORKBENCH_HUB_AUTOSTART": "0"}
         self.marker = 0
         self.tmux_setup = None  # tmux only: callable(mark) answering the setup prompt, see ``answer_tmux_setup_prompt``
@@ -178,8 +215,8 @@ class Case:
         return self.term.until(lambda: needle not in self.term.text(), timeout)
 
     def product(self) -> None:
-        started = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "3")
-        if not self.ok("backend_started", "starting backend" in started.stdout, out=(started.stdout + started.stderr)[-300:]):
+        started = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "25")
+        if not self.ok("backend_started", started.returncode == 0 and "starting backend" in started.stdout, out=(started.stdout + started.stderr)[-300:]):
             return
         term = self.term
         self.attach_ui()
@@ -223,9 +260,9 @@ class Case:
         term.send(PREFIX + b"m")
         self.ok("letter_m_toggles_mouse_on", self.wait_text("마우스 캡처 켜짐", 8))
         term.send(PREFIX + ctrl("z"))
-        zoomed = self.gone_text("WORKER OMP", 8)
+        zoomed = self.gone_text("WORKER PI", 8)
         term.send(PREFIX + ctrl("z"))
-        self.ok("ctrl_z_zoom_toggles", zoomed and self.wait_text("WORKER OMP", 8), zoomed=zoomed)
+        self.ok("ctrl_z_zoom_toggles", zoomed and self.wait_text("WORKER PI", 8), zoomed=zoomed)
         term.send(PREFIX + PREFIX)
         self.ok("prefix_prefix_is_a_literal_prefix", term.until(lambda: "b'\\x1d'" in "".join(self.got("manager")), 8),
                 manager=self.got("manager"))
@@ -237,9 +274,9 @@ class Case:
         term.send(PREFIX + "ㅋ".encode())
         term.pump(0.3)
         term.send(b" ")  # the IME commit key: swallowed, never a menu, never a pane byte
-        zoomed = self.gone_text("WORKER OMP", 8)
+        zoomed = self.gone_text("WORKER PI", 8)
         term.send(PREFIX + "ㅋ ".encode())
-        restored = self.wait_text("WORKER OMP", 8)
+        restored = self.wait_text("WORKER PI", 8)
         term.pump(0.5)
         self.ok("prefix_jamo_space_runs_the_2set_key_and_space_is_swallowed", zoomed and restored
                 and self.got("manager") == before and "명령 메뉴" not in term.text(), zoomed=zoomed, restored=restored,

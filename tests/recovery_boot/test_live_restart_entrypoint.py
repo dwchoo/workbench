@@ -75,7 +75,7 @@ class LiveRestartEntrypointTests(unittest.TestCase):
         self.fake.write_text(f"#!{sys.executable}\n" + FAKE_OMP.read_text())
         self.fake.chmod(0o700)
         self.notices, self.frames = self.root / "notices.jsonl", self.root / "frames.jsonl"
-        self.env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "SHELL": "/usr/bin/bash", "LANG": "C.UTF-8",
+        self.env = {"WORKBENCH_PI": str(self.fake), "PATH": "/usr/bin:/bin", "HOME": str(home), "SHELL": "/usr/bin/bash", "LANG": "C.UTF-8",
                     "TERM": "xterm-256color", "PYTHONPATH": str(SRC), "PYTHONDONTWRITEBYTECODE": "1",
                     "WORKBENCH_HUB_AUTOSTART": "0",
                     "XDG_CONFIG_HOME": str(home / ".config"), "XDG_STATE_HOME": str(home / ".local/state"),

@@ -69,6 +69,45 @@ class ExistingOMPTests(unittest.TestCase):
 
 
 class StableRecipeTests(unittest.TestCase):
+    def test_new_official_artifact_host_cannot_redirect_to_an_untrusted_https_host(self):
+        from email.message import Message
+        from io import BytesIO
+        from urllib.response import addinfourl
+        from unittest.mock import patch
+        from workbench.backend.install_recipe import BinaryRecipe, RecipeError, download_verified
+
+        artifact_url = "https://dl.stencil.so/releases/omp-linux-x64"
+        recipe = BinaryRecipe("19.8.16", "linux-x86_64", "omp-linux-x64", "2" * 64, 1234,
+                              artifact_url, "https://build.stencil.so/api/products/omp/latest/linux-x86_64")
+        headers = Message()
+        headers["Location"] = "https://mirror.dl.stencil.so/omp-linux-x64"
+        response = addinfourl(BytesIO(b""), headers, artifact_url, 302)
+        response.msg = "Found"
+        requests = []
+
+        def transport(request):
+            requests.append(request.full_url)
+            return response
+
+        with tempfile.TemporaryDirectory() as raw:
+            with patch("urllib.request.HTTPSHandler.https_open", side_effect=transport):
+                with self.assertRaises(RecipeError) as caught:
+                    download_verified(recipe, Path(raw) / "omp")
+            self.assertEqual(caught.exception.code, "untrusted_artifact_url")
+            self.assertEqual(requests, [artifact_url])
+            self.assertEqual(list(Path(raw).iterdir()), [])
+
+    def test_official_stable_artifact_on_current_distribution_host_is_accepted(self):
+        from workbench.backend.install_recipe import resolve_stable
+        metadata = {
+            "build": {"version": "19.8.16", "channel": "stable"},
+            "file": {"name": "omp-linux-x64", "platform": "linux", "arch": "x86_64",
+                     "sha256": "2" * 64, "size": 1234},
+            "download": "https://dl.stencil.so/releases/omp-linux-x64",
+        }
+        recipe = resolve_stable(target="linux-x86_64", fetch_json=lambda _: metadata)
+        self.assertEqual(recipe.download_url, metadata["download"])
+
     def test_official_stable_pins_exact_target_artifact_and_integrity(self):
         from workbench.backend.install_recipe import resolve_stable
         metadata = {
@@ -106,7 +145,9 @@ class StableRecipeTests(unittest.TestCase):
                 bad[section][key] = value
                 with self.assertRaises(ValueError):
                     resolve_stable(target="linux-x86_64", fetch_json=lambda _: bad)
-        for bad_url in ("http://build.stencil.so/omp", "file:///tmp/omp", "https://user:secret@build.stencil.so/omp"):
+        for bad_url in ("http://build.stencil.so/omp", "file:///tmp/omp", "https://user:secret@build.stencil.so/omp",
+                        "https://dl.stencil.so.evil.example/omp", "https://evil-dl.stencil.so/omp",
+                        "https://mirror.dl.stencil.so/omp"):
             with self.subTest(url=bad_url):
                 with self.assertRaises(ValueError):
                     resolve_stable(target="linux-x86_64", fetch_json=lambda _: {**base, "download": bad_url})

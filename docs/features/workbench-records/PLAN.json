@@ -1059,7 +1059,7 @@
     "data-dir·DB·socket·provider·OMP home을 ticket별 소유 namespace에 분리한다.",
     "동일 physical workspace는 mutation owner 하나다. 격리된 workspace여도 동일 이름 exclusive resource는 직렬화한다.",
     "WR-03은 store에 조회를 추가하되 WR-02 get/revision 계약을 바꾸지 않는다. WR-04는 그 frozen 계약만 소비한다.",
-    "새 격리 실행 전 du -sh .workflow graphify-out 확인; .workflow >=10 GiB면 시작하지 않고 지침에 따라 종료 실행의 재생성 cache부터 정리한다.",
+    "새 격리 실행 전 du -sh .workflow 확인; .workflow >=10 GiB면 시작하지 않고 지침에 따라 종료 실행의 재생성 cache부터 정리한다.",
     "실행 종료 후 소유 process 종료 확인 뒤 storage_maintenance.py --apply; 증거·DB 결과 유지와 잔여 자원 보고."
   ],
   "non_execution_note": "이 PLAN은 계획이다. 테스트 작성·제품 수정·worktree 준비·agent 배정·실제 OMP/모델 실행은 exact bundle 승인과 구현 요청 전 시작하지 않는다."

@@ -237,7 +237,7 @@ def _live_base():
     return LinkCase
 
 
-class LiveCancelTests(_live_base()):
+class LiveCancelCase(_live_base()):
     """T6: a real backend (fake OMPs), its worker running a host ``sleep`` for a linked Task, and the real Hub with
     its web listener, ``/api/v1/`` and an editor API key."""
 
@@ -272,20 +272,21 @@ class LiveCancelTests(_live_base()):
         from support.rest_tools import RestTools  # REST calls named by operation
         return RestTools(RestClient(self.host, self.port, self.key))
 
-    def running_command(self, ui, root: Path, rid: str, seconds: str) -> tuple[str, int]:
+    def running_command(self, ui, root: Path, rid: str, seconds: str, *, command: str | None = None) -> tuple[str, int]:
         """A linked Task whose worker runs ``sleep SECONDS`` in the host shell; its Task id and the sleep pid."""
         answer = self.to_worker(ui, rid)
         self.assertEqual(answer['status'], 'dispatched', answer)
         self.until(lambda: self.worker_tasks(), 30, 'the TASK went to the worker')
         self.until(lambda: self.row(root, rid)['state'] == 'RUNNING', 30)
-        sent = ui.request(self.input_type(), f'tool terminal {json.dumps({"command": f"sleep {seconds}"})}\n'.encode(),
+        command = command or f'sleep {seconds}'
+        sent = ui.request(self.input_type(), f'tool terminal {json.dumps({"command": command})}\n'.encode(),
                           pane='worker_omp')
         self.assertTrue(sent.get('ok'), sent)
         from test_project_control import wait_until as proc_wait
         pids: list = []
         proc_wait(lambda: bool(pids.extend(sleeps(seconds)) or pids), 30)
         self.assertEqual(len(pids), 1, pids)
-        self.until(lambda: (self.view(root, rid).get('command') or {}).get('label') == f'sleep {seconds}', 30,
+        self.until(lambda: (self.view(root, rid).get('command') or {}).get('label') == command, 30,
                    'the Hub sees the running command')
         return answer['task_id'], pids[0]
 
@@ -309,6 +310,8 @@ class LiveCancelTests(_live_base()):
                       if '"cancel_requested"' in line]
         return [item for item in found if item.get('type') == 'cancel_requested']
 
+
+class LiveCancelTests(LiveCancelCase):
     def test_rest_two_step_cancel_stops_the_command_and_closes_only_after_it_ended(self):
         root, _project_id, (rid,), ui = self.hub_with_web('Run the long job')
         task_id, pid = self.running_command(ui, root, rid, '714.1')

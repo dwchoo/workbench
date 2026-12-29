@@ -156,9 +156,9 @@ export function createApi({ fetch, csrf }) {
   return {
     list: ({ signal } = {}) => call("GET", "/api/board", null, signal),
     open: (visible) => call("POST", "/api/board/open", { visible }),
-    createAgent: () => call("POST", "/api/board/agents", {}),
+    createAgent: (selection = {}) => call("POST", "/api/board/agents", selection),
     createShell: () => call("POST", "/api/board/shells", {}),
-    start: (id) => terminal(id, "start", {}),
+    start: (id, selection) => terminal(id, "start", selection || {}),
     stop: (id) => terminal(id, "stop", { confirm: true }),
     restart: (id) => terminal(id, "restart", { confirm: true }),
     close: (id) => terminal(id, "close", { confirm: true }),
@@ -185,13 +185,14 @@ const ACTION_CALL = { start: "start", stop: "stop", restart: "restart", close: "
 
 // Run one terminal action. stop, delete, close and restart ask `confirm(text)` first and send nothing on "no";
 // `onSend()` runs right before the request (the page shows the action in progress from then on).
-export async function terminalAction(api, action, view, { confirm, onSend = () => {} }) {
+export async function terminalAction(api, action, view, { confirm, onSend = () => {}, selection = null }) {
   const refused = (reason) => ({ ok: false, reason, detail: null, status: 0, json: null, unauthorized: false });
   if (!(action in ACTION_CALL) || (ACTION_KIND[action] !== null && ACTION_KIND[action] !== view.kind)) return refused("wrong_kind");
   if (view.busy === true) return refused("terminal_busy");
   const text = confirmText(action, view.name);
   if (text !== null && !(await confirm(text))) return { ok: false, cancelled: true, reason: "cancelled", status: 0, json: null };
   onSend();
+  if (action === "start" && selection) return api.start(view.id, selection);
   return api[ACTION_CALL[action]](view.id);
 }
 
@@ -272,4 +273,10 @@ export function planConnections(widgets, max = HELLO_MAX) {
     }
   }
   return { connect, release };
+}
+
+export function runtimeText(view) {
+  if (view.kind !== "agent") return "";
+  const engine = view.engine === "pi" ? "Pi" : "OMP";
+  return `${engine}${view.profile ? ` · ${view.profile}` : ""}`;
 }

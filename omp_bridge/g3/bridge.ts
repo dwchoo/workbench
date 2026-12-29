@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import net from "node:net";
+import { writeSync } from "node:fs";
 import { parseControlEnvelope } from "../contract/v1.ts";
 import { canonicalJson } from "../contract/logs_v1.ts";
 import { countSummaryFragments, dispatchSummarySDK, summaryCountOwner } from "./summary_sdk.ts";
@@ -599,6 +600,14 @@ export function terminalTimeoutMs(params?: unknown): number {
 export default function workbenchG3Extension(pi: any, summarySDK?: Record<string, any>): void {
 	const socketPath = env("WORKBENCH_G3_BRIDGE_SOCKET");
 	const role = env("WORKBENCH_G3_ROLE") as Role;
+	const piRuntime = process.env.WORKBENCH_AGENT_ENGINE === "pi";
+	const piWorker = piRuntime && role === "worker";
+	const piWorkerTools = new Set(["read", "ls", "grep", "find", "to_manager", "terminal",
+		"workbench_records", "workbench_logs"]);
+	const piManagerTools = new Set(["read", "ls", "grep", "find", "bash", "edit", "write",
+		"to_worker", "restart_worker", "workbench_status", "stop_survivor", "stop_command",
+		"workbench_inbox", "workbench_records", "workbench_logs"]);
+	const piRoleTools = piWorker ? piWorkerTools : piManagerTools;
 	const token = env("WORKBENCH_G3_TOKEN");
 	const expectedResponseMarker = process.env.WORKBENCH_G3_EXPECTED_RESPONSE_MARKER;
 	const eventSurfaceProbe = process.env.WORKBENCH_G3_EVENT_SURFACE_PROBE === "1";
@@ -923,6 +932,10 @@ export default function workbenchG3Extension(pi: any, summarySDK?: Record<string
 			return;
 		}
 		if (frame.kind === "summary_request" && typeof frame.requestId === "string") {
+			if (piRuntime) {
+				ack(frame.requestId, "deferred", { sent: false, protected: false, reason: "pi_summary_unverified" });
+				return;
+			}
 			if (role !== "manager" || summaryActive || paused || !isMessageSafe()) {
 				ack(frame.requestId, "deferred", { sent: false, protected: false,
 					reason: role !== "manager" ? "role_not_allowed" : paused ? "paused" : "parent_busy" });
@@ -1391,6 +1404,10 @@ export default function workbenchG3Extension(pi: any, summarySDK?: Record<string
 
 	function connect(ctx: any, reason: "start" | "switch"): void {
 		if (shuttingDown) return;
+		if (piRuntime) {
+			const active = pi.getActiveTools();
+			pi.setActiveTools(active.filter((name: string) => piRoleTools.has(name)));
+		}
 		if (isSubagentContext(ctx)) {
 			subagentSession = true;  // P2-2: a subagent session never says hello as the worker
 			hideBridgeTools();
@@ -1431,7 +1448,20 @@ export default function workbenchG3Extension(pi: any, summarySDK?: Record<string
 		openConnection();
 	}
 
-	pi.on("session_start", (_event: unknown, ctx: any) => connect(ctx, "start"));
+	pi.on("session_start", (_event: unknown, ctx: any) => {
+		// Pi emits session_start for new/switched sessions as well as initial startup.
+		const switched = piRuntime && ompSessionId !== ""
+			&& ompSessionId !== String(ctx.sessionManager.getSessionId());
+		connect(ctx, switched ? "switch" : "start");
+		if (piRuntime && process.env.WORKBENCH_PI_ISOLATION_PROBE === "1") {
+			// Pi redirects extension stdout to diagnostics. The opt-in RPC check needs its raw frame.
+			// Publish presence only: project instructions and absolute paths never leave Pi.
+			const system = ctx.getSystemPrompt();
+			const contextFiles = typeof system === "string" ? (system.match(/<project_instructions\s+path=/g) ?? []) : null;
+			writeSync(1, JSON.stringify({ type: "workbench_pi_isolation", contextFiles,
+				tools: pi.getActiveTools().slice().sort(), sessionId: ompSessionId, generation }) + "\n");
+		}
+	});
 	pi.on("session_switch", (_event: unknown, ctx: any) => {
 		connect(ctx, "switch");
 	});
@@ -1666,7 +1696,16 @@ export default function workbenchG3Extension(pi: any, summarySDK?: Record<string
 		});
 		publishState();
 	});
+	pi.on("user_bash", () => {
+		if (piWorker) return { result: { output: "Workbench Worker runs commands through terminal only.",
+			exitCode: 1, cancelled: false, truncated: false } };
+	});
 	pi.on("tool_call", (event: { toolCallId: string; toolName: string }) => {
+		if (piRuntime && !piRoleTools.has(event.toolName)) {
+			return { block: true, reason: piWorker
+				? "Workbench Worker tool is not allowed. Use terminal for approved commands."
+				: "Workbench Manager tool is outside the approved role." };
+		}
 		if (activeDelivery?.workerStage) activeDelivery.workerResponseRejected = "tool_activity";
 		// Native OMP approval and direct manual input keep their own tool path.
 		sendEvent("tool_call_observed", { toolCallId: event.toolCallId, toolName: event.toolName });

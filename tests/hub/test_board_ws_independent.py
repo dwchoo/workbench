@@ -1003,7 +1003,8 @@ class NetworkCutTests(Env):
         await self.type_in(old, b'old-is-back;')
         await new.wait_output(b'<old-is-back;>')
         self.assertEqual((old.close_code, new.close_code, self.clients()), (None, None, 2))
-        self.assertEqual([row[0] for row in self.audit()], ['terminal_attach', 'terminal_attach'])
+        # The audit writer runs on the executor after the PTY has sent its output.
+        self.assertEqual([row[0] for row in await self.audit_has(2)], ['terminal_attach', 'terminal_attach'])
 
     async def test_hellos_with_v1_resume_fields_attach_next_to_the_client_and_never_evict_it(self):
         """v1: a resume that was not the current lease was refused and never evicted the holder; v2 has no resume

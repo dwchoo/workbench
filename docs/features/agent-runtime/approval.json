@@ -1,0 +1,21 @@
+{
+  "feature_id": "agent-runtime",
+  "status": "approved",
+  "approved_by": "user",
+  "approval_reference": "PLAN.md v1.0 검토 후 사용자 요청 “개발 진행해줘. 페이즈 마다 리뷰 받고.”",
+  "bundle_files": [
+    "PLAN.md",
+    "BRIEF.md",
+    "SPEC.md",
+    "PLAN.json",
+    "tickets/AR-01.md",
+    "tickets/AR-02.md",
+    "tickets/AR-03.md",
+    "tickets/AR-04.md",
+    "tickets/AR-05.md"
+  ],
+  "bundle_sha256": "eaf59783a77c0701e24645427e4a000b58636d8b9f8ad02d07b4754e5cad41a3",
+  "brief_revision": "b1",
+  "spec_revision": "s1",
+  "plan_revision": "p1"
+}

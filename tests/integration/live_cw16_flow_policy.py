@@ -35,7 +35,7 @@ Scenarios (plan result-p27-cw16-plan-01.md s5.4; C-D72 (3) for F5):
       retry_limit, no further run.
   P5  a spec change while a run is in progress is not applied to it (worker_busy); the run keeps its revision.
   P6  restart_worker ends only the worker OMP (verified dead), Task kept; stop_survivor unknown id refused;
-      host terminal force kill (UI prefix k, k) verified, Enter starts a new shell.
+      host terminal force kill (UI prefix Ctrl-k, k) verified, Enter starts a new shell.
   P8  cancel: a running experiment -> cancel_requested, the command is not killed, closed cancelled after its
       exit, run records kept and linked; a work Task cancel withdraws a queued follow-up (never delivered).
   CLK the clock fixture suite (fake-clock unit tests of the 60 s checks, merging, watchdog, pause policy, the
@@ -1205,7 +1205,7 @@ class Cw16PolicyScenarios(unittest.TestCase):
             before = rig.status()["panes"]["host_shell"]
             proc = before["process"]
             rig.focus("host_shell")
-            rig.ui_key(b"k")
+            rig.ui_key(b"\x0b")
             assert rig.ui.wait_text(r"host terminal 강제 종료 확인", 10), rig.ui.excerpt("host terminal")
             rig.ui.send(b"k", settle=0.5)
             assert rig.ui.wait_text(r"host terminal 강제 종료됨", 30), rig.ui.excerpt("host terminal")

@@ -181,12 +181,12 @@ class ProductUiDetachReattachState(unittest.TestCase):
         self.run_in_shell(ui, f"printf a >> {marker}", "a")
         self.assertEqual(automation0, self.wait_status(lambda s: True)["automation"]["state"],
                          "manual host input changed the automation state")
-        ui.send(PREFIX + b"h")  # before wb-handoff the backend must refuse; nothing may change
+        ui.send(PREFIX + b"\x0f")  # before wb-handoff the backend must refuse; nothing may change
         ui.pause(1.0)
         self.assertEqual(shell_view(live.status())["input_owner"], "user", footer(ui))
         ui.send(b"wb-handoff\r")
         ui.pause(2.0)
-        ui.send(PREFIX + b"h")
+        ui.send(PREFIX + b"\x0f")
         try:
             self.wait_status(lambda s: shell_view(s)["input_owner"] == "manager", 12)
         except AssertionError as exc:
@@ -263,7 +263,7 @@ class ProductUiDetachReattachState(unittest.TestCase):
         self.assertIsNotNone(exp[1])
         ui2.send(b"wb-handoff\r")
         ui2.pause(2.0)
-        ui2.send(PREFIX + b"h")
+        ui2.send(PREFIX + b"\x0f")
         self.assertTrue(ui2.wait(lambda: "handoff_held" in footer(ui2), 8), footer(ui2))
         self.assertIn("manual_jobs", footer(ui2), "held reasons are not shown by the UI")
         held_view = shell_view(live.status())

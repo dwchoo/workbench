@@ -97,8 +97,8 @@ test("C-D68 (1)/(3): terminal exists only for the worker; the manager keeps to_w
 	} finally { await worker.close(); }
 	const manager = await startBridge("manager");
 	try {
-		// C-D70 (3)/(5): the manager also has restart_worker and workbench_status, never terminal (p27-cd70-test-01 edit).
-		assert.deepEqual([...manager.tools.keys()].sort(), ["restart_worker", "stop_command", "stop_survivor", "to_worker", "workbench_inbox", "workbench_logs", "workbench_records", "workbench_status"]);  // TI-11: workbench_inbox; C-D71 (1): stop_survivor (p27-cw19-test-01 edit); CS-06: stop_command (cs06-test-01 edit)
+		// C-D70 / T14: the manager also has restart_worker, workbench_status and shared Host terminal.
+		assert.deepEqual([...manager.tools.keys()].sort(), ["restart_worker", "stop_command", "stop_survivor", "terminal", "to_worker", "workbench_inbox", "workbench_logs", "workbench_records", "workbench_status"]);  // TI-11: workbench_inbox; C-D71 (1): stop_survivor; CS-06: stop_command; T14: terminal
 		const description = manager.tools.get("to_worker")!.description as string;
 		// C-D68 (3): work handed over with to_worker is not done by the manager; it waits for the worker's report.
 		assert.match(description, /do not do it yourself/i);
@@ -111,8 +111,8 @@ test("C-D68 (9): the wait is fixed at 120 s; no timeout_seconds in the schema or
 	const worker = await startBridge("worker");
 	try {
 		const terminal = worker.tools.get("terminal")!;
-		assert.deepEqual(Object.keys(terminal.parameters.properties), ["command", "stop"]);  // CS-06: stop added (cs06-test-01 edit)
-		assert.deepEqual(terminal.parameters.required, ["command"]);
+		assert.deepEqual(Object.keys(terminal.parameters.properties).sort(), ["command", "commands", "cursor", "epoch", "observe", "shell_generation", "shell_id", "stop", "task_id"]);
+		assert.deepEqual([...terminal.parameters.required].sort(), ["command", "commands", "cursor", "epoch", "observe", "shell_generation", "shell_id", "stop", "task_id"]);
 		assert.equal(terminal.parameters.additionalProperties, false);
 		assert.doesNotMatch(JSON.stringify(terminal), /timeout_seconds|1800/);
 		assert.match(terminal.description, /120 s/);
@@ -209,7 +209,8 @@ test("C-D68 (8): a notice held while paused is accepted after the resume, once; 
 		assert.equal(worker.userMessages.length, 1);
 		const message = JSON.parse(worker.userMessages[0]);
 		assert.equal(message.workbench_notice, "terminal_done");
-		for (const key of ["command", "exit_code", "output_tail", "log_path"]) assert.deepEqual(message[key], (notice as Frame)[key]);
+		for (const key of ["command", "exit_code", "output_tail"]) assert.deepEqual(message[key], (notice as Frame)[key]);
+		assert.equal("log_path" in message, false);
 		worker.reply({ kind: "notice", requestId: "n4", notice });
 		assert.equal((await worker.ack("n4")).status, "duplicate_api_accepted");
 		assert.equal(worker.userMessages.length, 1, "exactly once");

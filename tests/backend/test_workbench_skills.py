@@ -90,7 +90,7 @@ class SkillFileTests(unittest.TestCase):
         text = body("to-worker")
         line = next(l for l in text.splitlines() if "held:host_terminal_busy" in l)
         pos = 0
-        for needle in ("prefix t", "finish or kill", "`wb-handoff`", "prefix h", "prefix t"):
+        for needle in ("prefix t", "finish or kill", "`wb-handoff`", "prefix Ctrl-o", "prefix t"):
             pos = line.find(needle, pos)
             self.assertGreaterEqual(pos, 0, f"{needle!r} missing or out of order in: {line}")
             pos += len(needle)

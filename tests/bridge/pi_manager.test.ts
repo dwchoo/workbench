@@ -22,8 +22,8 @@ test("Pi Manager keeps its work and recovery tools while refusing ambient and wo
     const handlers = new Map<string, Function>();
     const allowed = ["read", "ls", "grep", "find", "bash", "edit", "write", "to_worker",
         "restart_worker", "workbench_status", "stop_survivor", "stop_command",
-        "workbench_inbox", "workbench_records", "workbench_logs"];
-    let active = [...allowed, "task", "mcp__foreign", "terminal", "to_manager"];
+        "workbench_inbox", "workbench_records", "workbench_logs", "terminal"];
+    let active = [...allowed, "task", "mcp__foreign", "to_manager"];
     try {
         extension({
             on: (name: string, handler: Function) => handlers.set(name, handler),
@@ -36,10 +36,11 @@ test("Pi Manager keeps its work and recovery tools while refusing ambient and wo
             hasPendingMessages: () => false, ui: { getEditorText: () => "" },
         });
         assert.deepEqual(active, allowed);
-        for (const name of ["task", "mcp__foreign", "terminal", "to_manager"]) {
+        for (const name of ["task", "mcp__foreign", "to_manager"]) {
             const result = handlers.get("tool_call")!({ toolName: name, toolCallId: randomUUID() });
             assert.equal(result?.block, true, name);
         }
+        assert.equal(handlers.get("tool_call")!({ toolName: "terminal", toolCallId: randomUUID() }), undefined);
         assert.equal(handlers.get("tool_call")!({ toolName: "to_worker", toolCallId: randomUUID() }), undefined);
         assert.equal(handlers.get("user_bash")!({ command: "echo allowed" }), undefined);
     } finally {

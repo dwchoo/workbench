@@ -200,11 +200,10 @@ COMMANDS_RULE = ("Run these commands exactly as given with the terminal tool, on
                  "commands: while this Task is active Workbench refuses any other command. Then report a short "
                  "summary of the results (key values, failures); Workbench attaches the list of commands run, so "
                  "do not paste commands or scripts back.")
-COMMANDS_RUN_NOTE = ("Recorded by Workbench from the terminal journal: the commands the worker ran for this Task "
-                     "(command shortened for display, exit code or signal, duration, full output in log_path).")
-SEGMENTED_COMMANDS_RUN_NOTE = ("Recorded by Workbench from the terminal journal. For log_format segmented-v1, "
-                               "log_path is a source descriptor, not full output; use read_command to inspect "
-                               "retained ranges and check missing or evicted ranges.")
+COMMANDS_RUN_NOTE = ("Recorded by Workbench: Worker commands, exit status and duration. "
+                     "Use terminal observe:true and in-memory output "
+                     "for review and recovery. Report gaps; read archived logs only on explicit user request.")
+SEGMENTED_COMMANDS_RUN_NOTE = COMMANDS_RUN_NOTE
 
 
 def _runs_note(runs: Any) -> str:
@@ -424,6 +423,9 @@ class FlowTask:
     user_cancel: dict[str, Any] | None = None
     report_seq: int = 0  # CS-O02 (FU-D01): the last ``report_seq`` given to a worker to_manager message of this Task
 
+    shell_id: str | None = None
+    shell_generation: int | None = None
+
     def set_status(self, status: str) -> None:
         if status != self.status or not self.since:
             self.status, self.since = status, _now()
@@ -547,6 +549,7 @@ class TaskFlow:
         self._fence_inflight: set[str] = set()
         self._ledger = HandoffJournal(ledger_path)
         self.tasks: dict[str, FlowTask] = {}
+        self.shell_generation: Callable[[str], int | None] = lambda _key: None
         self.notices: list[dict[str, Any]] = []
         if self._subject_log is not None:
             try:
@@ -749,20 +752,51 @@ class TaskFlow:
         """The current Task: the latest one not closed (it may be inactive: finished or blocked)."""
         with self._lock:
             live = [task for task in self.tasks.values() if task.status != "closed"]
-            return live[-1] if live else None
+            return next((t for t in reversed(live) if t.busy()), live[-1] if live else None)
 
-    def active_task(self) -> ActiveTask | None:
-        task = self.active()
+    def shell_task(self, shell_id: str) -> FlowTask | None:
+        """One explicit assignment per shell. Legacy work and experiments are exclusive."""
+        with self._lock:
+            return next((t for t in reversed(self.tasks.values()) if t.status != "closed"
+                         and t.shell_id in (None, shell_id)), None)
+
+    def host_scope(self, shell_id, generation, task_id, *, explicit, role="worker"):
+        """One immutable Task revision, run and exact approved command set for this tab."""
+        with self._lock:
+            task = self.shell_task(shell_id)
+            if task and task.shell_id:
+                if not explicit or not task_id:
+                    raise ValueError("task_id_required")
+                if task_id != task.task_id:
+                    raise ValueError("shell_task_mismatch")
+                if (task.shell_generation != generation or task.status != "running" or not task.run_id
+                        or task.cancel_requested or task.held_reason or task.task_id in self._final_reports):
+                    raise ValueError("task_not_running")
+            elif task_id is not None and (not task or task.task_id != task_id):
+                raise ValueError("shell_task_mismatch")
+            elif (not task and not (explicit and role == "manager")
+                  and any(t.shell_id and t.busy() for t in self.tasks.values())):
+                raise ValueError("shell_not_assigned")
+            return self.active_task(shell_id), tuple(self.active_commands(shell_id) or ())
+
+    def shell_views(self):
+        with self._lock:
+            return {t.shell_id or "main": {"task_id": t.task_id, "task_status": t.shown_status(),
+                                          "task_summary": t.summary, "run_id": t.run_id}
+                    for t in self.tasks.values() if t.status != "closed"}
+
+    def active_task(self, shell_id: str | None = None) -> ActiveTask | None:
+        task = self.active() if shell_id is None else self.shell_task(shell_id)
         if task is None:
             return None
         return ActiveTask(task.task_id, task.run_revision or task.revision, task.kind, True, task.run_id,
                           task.task_message_id)
 
-    def active_commands(self) -> list[str] | None:
+    def active_commands(self, shell_id: str | None = None) -> list[str] | None:
         """C-D69 (6): the exact commands the worker's terminal accepts now: those of the active (busy) work Task
         that has them; None means no restriction (no Task, or a Task without commands)."""
         with self._lock:
-            task = self.active()
+            task = self.active() if shell_id is None else self.shell_task(shell_id)
             if task is None or not task.busy() or task.kind != "work" or not task.commands:
                 return None
             return list(task.commands)
@@ -781,6 +815,13 @@ class TaskFlow:
             if self._home_cwd is not None:
                 return "the host shell directory is being restored after an experiment run"
         return None
+
+    def shutdown_runs(self):
+        """All open runs, captured together so confirmation covers every assignment."""
+        with self._lock:
+            return [dict(kind="task_run", task_id=t.task_id, run_id=t.run_id,
+                         **({"shell_id": t.shell_id} if t.shell_id else {}))
+                    for t in self.tasks.values() if t.status != "closed" and t.run_id is not None]
 
     def task_view(self) -> dict[str, Any] | None:
         """ui_v1 ``task``: the current Task, else the most recent one (closed), else None."""
@@ -1165,7 +1206,22 @@ class TaskFlow:
         self._settle(lambda: (current := self.active()) is not None and current.busy()
                      and current.task_id in self._report_inflight)
         task_id = args.get("task_id")
+        shell_id = args.get("shell_id")
         active = self.active()
+        target = self.tasks.get(task_id)
+        if target and shell_id and target.shell_id != shell_id:
+            return HandoffDecision(rejected("shell_task_mismatch"))
+        if target and target.shell_id:
+            shell_id = target.shell_id
+        generation = None
+        if shell_id:
+            generation = self.shell_generation(shell_id)
+            if generation is None or target and target.shell_generation != generation:
+                return HandoffDecision(rejected("shell_unavailable"))
+            active = self.shell_task(shell_id)
+        else:
+            # A more recent inactive Task cannot hide an older tab still doing work.
+            active = next((t for t in self.tasks.values() if t.busy()), active)
         if task_id is None:
             if active is not None and active.busy():
                 return self._worker_busy(active)
@@ -1182,6 +1238,7 @@ class TaskFlow:
                 new_id = repository.create_task(spec)
             task = FlowTask(new_id, args["kind"], spec=spec, summary=args["message"][:SUMMARY_MAX],
                             message=args["message"], commands=list(args["commands"]) if args.get("commands") else None)
+            task.shell_id, task.shell_generation = shell_id, generation
             task.set_status("dispatched")
             self.tasks[new_id] = task
             self._record({"type": "task_created", "task_id": new_id, "request_key": request.key_dict()})
@@ -1191,6 +1248,7 @@ class TaskFlow:
                     self._end_inactive(active, "superseded_by_new_task")  # TI-11: only once the link committed
                 self._delegate(task, request, 1, spec)
                 return HandoffDecision({"status": "dispatched", "task_id": new_id, "kind": task.kind, "revision": 1,
+                                        **({"shell_id": shell_id} if shell_id else {}),
                                         "detail": "dispatched to the worker under the user's standing delegation "
                                                   "(C-D66); it reports back with to_manager",
                                         "manager_rule": MANAGER_RULE})
@@ -1204,7 +1262,9 @@ class TaskFlow:
             return HandoffDecision(rejected("unknown_task", detail=UNKNOWN_TASK_DETAIL))
         if task.status == "closed":
             return HandoffDecision(rejected("task_closed") | {"closed_reason": task.closed_reason})
-        if active is not task:  # only the latest Task is open; kept for safety
+        if task.shell_id and plan is not None:
+            return HandoffDecision(rejected("inbox_task_exclusive"))
+        if active is not task:
             return self._worker_busy(active) if active is not None and active.busy() \
                 else HandoffDecision(rejected("task_closed"))
         if args["kind"] != task.kind:
@@ -1665,9 +1725,11 @@ class TaskFlow:
     # -- worker reports -------------------------------------------------------------
     def _to_manager(self, request: HandoffRequest) -> HandoffDecision:
         args = request.args
-        task = self.active()
-        if task is None:
+        task = self.tasks.get(args["task_id"]) if args.get("task_id") else self.active()
+        if task is None or task.status == "closed":
             return HandoffDecision(rejected("no_active_task"))
+        if task.shell_id and not args.get("task_id"):
+            return HandoffDecision(rejected("task_id_required"))
         if args.get("task_id") not in (None, task.task_id):
             return HandoffDecision(rejected("unknown_task"))
         if task.run_id is None:
@@ -1684,6 +1746,8 @@ class TaskFlow:
             return HandoffDecision(rejected("run_report_final") | {"task_id": task.task_id,
                                                                    "detail": RUN_REPORT_FINAL_DETAIL})
         payload: dict[str, Any] = {"handoff": "to_manager", "kind": args["kind"], "message": args["message"]}
+        if task.shell_id:
+            payload.update(shell_id=task.shell_id, task_id=task.task_id, run_id=task.run_id)
         for name in ("requires_code_change", "reason"):
             if name in args:
                 payload[name] = args[name]
@@ -1958,6 +2022,8 @@ class TaskFlow:
                                    "revision": revision, "goal": spec.get("goal"),
                                    "paths": list(spec.get("paths") or []),
                                    "message": task.message or task.summary}  # older records: summary
+        if task.shell_id:
+            payload.update(shell_id=task.shell_id, run_id=task.run_id)
         if "instructions" in spec:
             payload["instructions"] = spec["instructions"]
         payload.update(_analysis_fields(analysis or spec.get("analysis")))

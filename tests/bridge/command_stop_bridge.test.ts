@@ -94,12 +94,12 @@ test("CS-06 (1): worker terminal schema has an optional nullable stop; a plain c
 		const properties = terminal.parameters.properties;
 		assert.ok("stop" in properties, "terminal must accept stop");
 		assert.deepEqual(properties.stop.type, ["string", "null"]);
-		assert.ok(!terminal.parameters.required.includes("stop"), "stop is optional");
+		assert.ok(terminal.parameters.required.includes("stop"), "strict schema requires nullable stop");
 		assert.equal(terminal.parameters.additionalProperties, false);
 		assert.match(properties.stop.description, /null when not used/i);
-		const pending = terminal.execute("plain-1", { command: "x" }, new AbortController().signal, () => {}, {});
+		const pending = terminal.execute("plain-1", { command: "x", stop: null, observe: null, cursor: null, epoch: null, commands: null }, new AbortController().signal, () => {}, {});
 		const request = await worker.waitFor(frame => frame.kind === "tool_request" && frame.tool === "terminal");
-		assert.deepEqual(request.args, { command: "x" });
+		assert.deepEqual(request.args, { command: "x", stop: null });
 		worker.reply({ kind: "tool_result", requestId: request.requestId, toolCallId: "plain-1",
 			result: { status: "exited", exit_code: 0 } });
 		assert.equal(textOf(await pending).status, "exited");
@@ -199,7 +199,7 @@ test("CS-06 (4): manager registers a strict stop_command; the worker lacks it an
 	} finally { await worker.close(); }
 	const manager = await startBridge("manager");
 	try {
-		assert.ok(!manager.tools.has("terminal"), "terminal is worker-only");
+		assert.ok(manager.tools.has("terminal"), "T14: manager registers shared Host terminal");
 		const stop = manager.tools.get("stop_command")!;
 		assert.ok(stop, "manager must have stop_command");
 		assert.equal(stop.strict, true);

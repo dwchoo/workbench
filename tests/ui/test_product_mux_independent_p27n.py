@@ -92,7 +92,7 @@ class MuxBase(unittest.TestCase):
         self.addCleanup(ui.close)
         self.assertTrue(self.server.attached.wait(10), ui.screen_text())
         self.assertTrue(ui.wait_text("focus:", 10), ui.screen_text())
-        self.assertTrue(settled(ui, lambda b: len(b) == 3), ui.screen_text())
+        self.assertTrue(settled(ui, lambda b: len(b) == 2), ui.screen_text())
         self.assertTrue(ui.wait_text("line 079", 10), ui.screen_text())
         ui.drain(0.3)
         return ui
@@ -100,9 +100,8 @@ class MuxBase(unittest.TestCase):
     @staticmethod
     def points(ui: UiPty):
         boxes = drawn(ui)
-        (mt, ml, mh, mw), (wt, wl, wh, ww), (ht, hl, hh, hw) = boxes
-        return {"vx": ml + mw, "vy": mt + 1 + mh // 2, "hx": hl + hw // 2, "hy": ht + 1, "boxes": boxes,
-                "worker": (wt + 3, wl + 8), "manager": (mt + 3, ml + 8)}
+        (mt, ml, mh, mw), (ht, hl, hh, hw) = boxes
+        return {"hx": hl + hw // 2, "hy": ht + 1, "boxes": boxes, "agent": (mt + 3, ml + 8)}
 
     def assert_reports(self, ui: UiPty, msg: str = "") -> None:
         model = model_of(ui)
@@ -114,32 +113,29 @@ class MuxBase(unittest.TestCase):
         self.assertEqual((model.mode, model.sgr), (None, False), f"mouse modes left on {msg}")
 
     def wheel_scrolls(self, ui: UiPty, msg: str = "") -> None:
-        """The UI reacts to the wheel: a wheel-up over the worker pane shows a scrolled worker view, wheel-down returns."""
-        pt = self.points(ui)["worker"]
+        """Scroll the active Manager without switching the active tab."""
+        pt = self.points(ui)["agent"]
         ui.send(sgr(WHEEL_UP, pt[1], pt[0]) * 2)
-        self.assertTrue(ui.wait_for(lambda: "WORKER OMP [SCROLL" in ui.screen_text(), 5),
+        self.assertTrue(ui.wait_for(lambda: "MANAGER OMP [SCROLL" in ui.screen_text(), 5),
                         f"the wheel did not scroll the pane {msg}\n" + ui.screen_text())
         ui.send(sgr(WHEEL_DOWN, pt[1], pt[0]) * 64)
         self.assertTrue(ui.wait_for(lambda: "[SCROLL" not in ui.screen_text(), 5),
                         f"wheel-down did not return to live {msg}\n" + ui.screen_text())
 
     def click_focuses(self, ui: UiPty, pane: str, msg: str = "") -> None:
-        pts = self.points(ui)
-        y, x = pts["worker" if pane == "worker_omp" else "manager"]
+        label = pane.split("_")[0].upper()
+        self.assertTrue(ui.wait_text(label, 5), ui.screen_text())
+        y, x = 3, ui.screen_text().splitlines()[2].index(label) + 2
         before = len(self.server.of("focus"))
         ui.send(sgr(PRESS, x, y) + sgr(PRESS, x, y, release=True))
         self.assertTrue(self.server.wait(lambda: len(self.server.of("focus")) > before), f"click did not focus {msg}")
         self.assertEqual(self.server.of("focus")[-1].header.get("pane"), pane)
 
-    def drag(self, ui: UiPty, axis: str, delta: int, *, release: bool = True) -> None:
+    def drag(self, ui: UiPty, delta: int, *, release: bool = True) -> None:
         pts = self.points(ui)
         before = pts["boxes"]
-        if axis == "v":
-            x0, y0, x1, y1 = pts["vx"], pts["vy"], pts["vx"] + delta, pts["vy"]
-            expect = lambda b: len(b) == 3 and b[0][3] == before[0][3] + delta  # noqa: E731
-        else:
-            x0, y0, x1, y1 = pts["hx"], pts["hy"], pts["hx"], pts["hy"] + delta
-            expect = lambda b: len(b) == 3 and b[0][2] == before[0][2] + delta  # noqa: E731
+        x0, y0, x1, y1 = pts["hx"], pts["hy"], pts["hx"], pts["hy"] + delta
+        expect = lambda b: len(b) == 2 and b[0][2] == before[0][2] + delta  # noqa: E731
         ui.send(sgr(PRESS, x0, y0))
         steps = max(abs(delta), 1)
         for i in range(1, steps + 1):
@@ -147,7 +143,7 @@ class MuxBase(unittest.TestCase):
             time.sleep(0.01)
         if release:
             ui.send(sgr(PRESS, x1, y1, release=True))
-        self.assertTrue(settled(ui, expect), f"{axis}-drag by {delta} did not move the divider\n" + ui.screen_text())
+        self.assertTrue(settled(ui, expect), f"height-drag by {delta} did not move the divider\n" + ui.screen_text())
 
 
 class OuterTerminalAfterDragsTests(MuxBase):
@@ -168,11 +164,10 @@ class OuterTerminalAfterDragsTests(MuxBase):
     def test_after_many_divider_drags_the_outer_terminal_still_reports_wheel_and_clicks(self):
         ui = self.start_ui()
         mark = len(ui.output)
-        for i, (axis, delta) in enumerate((("v", -12), ("h", 4), ("v", 20), ("h", -3), ("v", -8), ("h", 5), ("v", 6),
-                                           ("h", -6))):
-            self.drag(ui, axis, delta)
+        for i, delta in enumerate((-4, 4, 6, -3, -6, 5, 4, -6)):
+            self.drag(ui, delta)
             ui.drain(0.1)
-            self.assert_reports(ui, f"after drag #{i + 1} ({axis} {delta})")
+            self.assert_reports(ui, f"after drag #{i + 1} ({delta})")
         self.assertEqual(model_of(ui).changes_after(mark), [], "mouse modes were switched during the drags")
         self.wheel_scrolls(ui, "after 8 drags")
         self.click_focuses(ui, "worker_omp", "after 8 drags")
@@ -188,28 +183,28 @@ class OuterTerminalAfterDragsTests(MuxBase):
         mark = len(ui.output)
         # 1. press+motion, then the release report is lost and a new press arrives
         pts = self.points(ui)
-        ui.send(sgr(PRESS, pts["vx"], pts["vy"]) + sgr(MOTION, pts["vx"] - 5, pts["vy"]))
-        ui.send(sgr(PRESS, pts["vx"] - 5, pts["vy"] + 2))  # second press without a release
+        ui.send(sgr(PRESS, pts["hx"], pts["hy"]) + sgr(MOTION, pts["hx"], pts["hy"] - 5))
+        ui.send(sgr(PRESS, pts["hx"], pts["hy"] - 5 + 2))  # second press without a release
         ui.drain(0.3)
         self.assert_reports(ui, "after a lost release")
         # 2. a window that becomes too small in the middle of a drag, then grows back
-        self.assertTrue(settled(ui, lambda b: len(b) == 3), ui.screen_text())
+        self.assertTrue(settled(ui, lambda b: len(b) == 2), ui.screen_text())
         pts = self.points(ui)
-        ui.send(sgr(PRESS, pts["vx"], pts["vy"]) + sgr(MOTION, pts["vx"] - 3, pts["vy"]))
+        ui.send(sgr(PRESS, pts["hx"], pts["hy"]) + sgr(MOTION, pts["hx"], pts["hy"] - 3))
         ui.resize(6, 20)
         ui.drain(0.5)
         ui.resize(self.ROWS, self.COLS)
         ui.drain(0.5)
-        self.assertTrue(settled(ui, lambda b: len(b) == 3), ui.screen_text())
+        self.assertTrue(settled(ui, lambda b: len(b) == 2), ui.screen_text())
         self.assert_reports(ui, "after a too-small excursion mid-drag")
         # 3. a prefix command in the middle of a drag (layout key), the drag ends, reporting stays
         pts = self.points(ui)
-        ui.send(sgr(PRESS, pts["vx"], pts["vy"]) + sgr(MOTION, pts["vx"] - 3, pts["vy"]) + P + b"=")
+        ui.send(sgr(PRESS, pts["hx"], pts["hy"]) + sgr(MOTION, pts["hx"], pts["hy"] - 3) + P + b"=")
         ui.drain(0.4)
         self.assert_reports(ui, "after a prefix command mid-drag")
         # 4. a normal drag still works afterwards, and the wheel still scrolls
-        self.assertTrue(settled(ui, lambda b: len(b) == 3), ui.screen_text())
-        self.drag(ui, "v", -7)
+        self.assertTrue(settled(ui, lambda b: len(b) == 2), ui.screen_text())
+        self.drag(ui, -7)
         self.assert_reports(ui, "after the final drag")
         changes = [c for c in model_of(ui).changes_after(mark) if not c[2]]
         self.assertEqual(changes, [], "a mouse mode was reset while capture stayed on")
@@ -237,15 +232,15 @@ class OuterTerminalAfterDragsTests(MuxBase):
         self.assertTrue(self.server.wait(lambda: manager() is not None and manager()[1] > 20), manager())
         time.sleep(0.5)
         rows, cols = manager()
-        x, y = cols + 2, 4 + rows // 2  # 1-based divider column and a row inside the top pane row
+        x, y = cols // 2, rows + 5  # header, agent borders and 1-based row
         ui.send(sgr(PRESS, x, y))
         for i in range(1, 10):
-            ui.send(sgr(MOTION, x - i, y))
+            ui.send(sgr(MOTION, x, y - i))
             time.sleep(0.01)
-        ui.send(sgr(PRESS, x - 9, y, release=True))
-        self.assertTrue(self.server.wait(lambda: manager() == (rows, cols - 9)),
-                        f"the divider drag after window resizes did not resize the manager pane: {manager()} vs "
-                        f"{(rows, cols - 9)}")
+        ui.send(sgr(PRESS, x, y - 9, release=True))
+        self.assertTrue(self.server.wait(lambda: manager() == (rows - 9, cols)),
+                        f"the drag after window resize did not move the horizontal divider: {manager()} vs "
+                        f"{(rows - 9, cols)}")
         self.assert_reports(ui, "after resizes and a drag")
         ui.send(P + b"q")
         self.assertTrue(ui.ui_done(), ui.screen_text())
@@ -265,7 +260,7 @@ class CaptureToggleTests(MuxBase):
                             f"cycle {cycle}: capture on did not restore reporting")
             self.assert_reports(ui, f"cycle {cycle} after prefix m (on)")
             self.assertEqual(model_of(ui).mode, "button", "after re-enable a divider drag needs motion tracking")
-            self.drag(ui, "v", -4 if cycle % 2 == 0 else 4)
+            self.drag(ui, -4 if cycle % 2 == 0 else 4)
             self.assert_reports(ui, f"cycle {cycle} after a drag")
         self.wheel_scrolls(ui, "after 3 capture toggles")
         self.click_focuses(ui, "worker_omp", "after 3 capture toggles")
@@ -282,10 +277,10 @@ class CaptureToggleTests(MuxBase):
         pts = self.points(ui)
         before = pts["boxes"]
         focus_frames = len(self.server.of("focus"))
-        ui.send(sgr(PRESS, pts["vx"], pts["vy"]) + sgr(MOTION, pts["vx"] + 9, pts["vy"]) +
-                sgr(PRESS, pts["vx"] + 9, pts["vy"], release=True))
-        ui.send(sgr(WHEEL_UP, pts["worker"][1], pts["worker"][0]) * 2)
-        ui.send(sgr(PRESS, pts["worker"][1], pts["worker"][0]) + sgr(PRESS, pts["worker"][1], pts["worker"][0], True))
+        ui.send(sgr(PRESS, pts["hx"], pts["hy"]) + sgr(MOTION, pts["hx"], pts["hy"] + 9) +
+                sgr(PRESS, pts["hx"], pts["hy"] + 9, release=True))
+        ui.send(sgr(WHEEL_UP, pts["agent"][1], pts["agent"][0]) * 2)
+        ui.send(sgr(PRESS, pts["agent"][1], pts["agent"][0]) + sgr(PRESS, pts["agent"][1], pts["agent"][0], True))
         ui.drain(0.6)
         self.assertEqual(drawn(ui), before, "a divider moved although capture was off")
         self.assertNotIn("[SCROLL", ui.screen_text())
@@ -300,8 +295,8 @@ class CaptureToggleTests(MuxBase):
             with self.subTest(exit=action):
                 self.setUp()
                 ui = self.start_ui()
-                self.drag(ui, "v", -6)
-                self.drag(ui, "h", 3)
+                self.drag(ui, -6)
+                self.drag(ui, 3)
                 self.assert_reports(ui, "before the exit")
                 pid = ui.ui_pid()
                 self.assertIsNotNone(pid)
@@ -325,7 +320,7 @@ class KeyboardFallbackTests(MuxBase):
 
     def test_shift_pgup_pgdn_scroll_the_focused_pane_and_nothing_reaches_it(self):
         ui = self.start_ui()
-        self.drag(ui, "v", -10)
+        self.drag(ui, -5)
         ui.send(SHIFT_PGUP)
         self.assertTrue(ui.wait_for(lambda: "MANAGER OMP [SCROLL" in ui.screen_text(), 5), ui.screen_text())
         ui.send(SHIFT_PGDN * 20)
@@ -358,8 +353,8 @@ class KeyboardFallbackTests(MuxBase):
 
     def test_prefix_pgup_and_prefix_bracket_after_drags(self):
         ui = self.start_ui()
-        self.drag(ui, "v", 8)
-        self.drag(ui, "h", -2)
+        self.drag(ui, 8)
+        self.drag(ui, -2)
         for entry in (P + PGUP, P + b"["):
             ui.send(entry)
             self.assertTrue(ui.wait_for(lambda: "[SCROLL" in ui.screen_text(), 5), (entry, ui.screen_text()))

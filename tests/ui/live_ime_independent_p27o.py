@@ -220,15 +220,21 @@ class Case:
             return
         term = self.term
         self.attach_ui()
-        if not self.ok("ui_attached", term.until(lambda: "STUB-OMP manager ready" in term.text()
-                                                 and "STUB-OMP worker ready" in term.text(), 40),
-                       screen_tail=term.text()[-300:]):
+        if not self.ok("ui_attached", self.wait_text("STUB-OMP manager ready", 40), screen_tail=term.text()[-300:]):
+            return
+        term.send(PREFIX + b"2")
+        if not self.ok("worker_tab", self.wait_text("STUB-OMP worker ready", 15)
+                       and "STUB-OMP manager ready" not in term.text()):
+            return
+        term.send(PREFIX + b"1")
+        if not self.ok("manager_tab", self.wait_text("STUB-OMP manager ready", 15)
+                       and "STUB-OMP worker ready" not in term.text()):
             return
         # -- Ctrl-] Space menu: opens, digits are on screen, Esc closes, nothing reaches a pane
         term.send(PREFIX + b" ")
         opened = self.wait_text("명령 메뉴", 10)
-        row = next((ln for ln in term.text().splitlines() if "detach" in ln and "[Ctrl-]" in ln), "")
-        found = re.search(r"(\d)\s+detach", row)
+        row = next((ln for ln in term.text().splitlines() if "연결 해제" in ln and "Ctrl-q" in ln), "")
+        found = re.search(r"(\d)\s+화면", row)
         self.ok("menu_opens_with_ctrl_bracket_space", opened and bool(found), row=row.strip()[:120])
         term.send("한글 abc".encode() + b"\t\x7f")
         term.send(b"\x1b")
@@ -260,9 +266,9 @@ class Case:
         term.send(PREFIX + b"m")
         self.ok("letter_m_toggles_mouse_on", self.wait_text("마우스 캡처 켜짐", 8))
         term.send(PREFIX + ctrl("z"))
-        zoomed = self.gone_text("WORKER PI", 8)
+        zoomed = self.wait_text("[ZOOM]", 8)
         term.send(PREFIX + ctrl("z"))
-        self.ok("ctrl_z_zoom_toggles", zoomed and self.wait_text("WORKER PI", 8), zoomed=zoomed)
+        self.ok("ctrl_z_zoom_toggles", zoomed and self.gone_text("[ZOOM]", 8), zoomed=zoomed)
         term.send(PREFIX + PREFIX)
         self.ok("prefix_prefix_is_a_literal_prefix", term.until(lambda: "b'\\x1d'" in "".join(self.got("manager")), 8),
                 manager=self.got("manager"))
@@ -274,9 +280,9 @@ class Case:
         term.send(PREFIX + "ㅋ".encode())
         term.pump(0.3)
         term.send(b" ")  # the IME commit key: swallowed, never a menu, never a pane byte
-        zoomed = self.gone_text("WORKER PI", 8)
+        zoomed = self.wait_text("[ZOOM]", 8)
         term.send(PREFIX + "ㅋ ".encode())
-        restored = self.wait_text("WORKER PI", 8)
+        restored = self.gone_text("[ZOOM]", 8)
         term.pump(0.5)
         self.ok("prefix_jamo_space_runs_the_2set_key_and_space_is_swallowed", zoomed and restored
                 and self.got("manager") == before and "명령 메뉴" not in term.text(), zoomed=zoomed, restored=restored,
@@ -310,18 +316,18 @@ class Case:
             return
         term.send(PREFIX + b" ")
         self.wait_text("명령 메뉴", 10)
-        row = next((ln for ln in term.text().splitlines() if "detach" in ln and "[Ctrl-]" in ln), "")
-        found = re.search(r"(\d)\s+detach", row)
+        row = next((ln for ln in term.text().splitlines() if "연결 해제" in ln and "Ctrl-q" in ln), "")
+        found = re.search(r"(\d)\s+화면", row)
         term.send(found.group(1).encode() if found else b"?")
         self.ok("menu_digit_detaches_exit_0", self.done(), digit=found and found.group(1))
-        # -- and the same with arrows + Enter (last item = detach): Up from the first item wraps
+        # -- and the same with arrows + Enter (tenth item = detach)
         self.attach_ui()
         if term.until(lambda: "STUB-OMP manager ready" in term.text(), 40):
             term.send(PREFIX + b" ")
             self.wait_text("명령 메뉴", 10)
-            term.send(b"\x1b[A")
+            term.send(b"\x1b[B" * 9)
             term.send(b"\r")
-            self.ok("menu_up_enter_detaches_exit_0", self.done(), tail=term.text()[-160:])
+            self.ok("menu_down_enter_detaches_exit_0", self.done(), tail=term.text()[-160:])
         # -- and with the jamo of q committed by Space (Ctrl-] ㅂ Space)
         self.attach_ui()
         if term.until(lambda: "STUB-OMP manager ready" in term.text(), 40):

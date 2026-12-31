@@ -1,9 +1,7 @@
-"""Split layout of the product UI (C-D59): two adjustable dividers, clamping and the client-side layout file.
+"""Agent/host height and compatible client-side layout persistence.
 
-Pure geometry + a tiny persistence helper. No curses, no sockets, nothing sent to the backend.
-
-``col_ratio`` is the manager share of the width, ``row_ratio`` the top (two OMP panes) share of the body height.
-``None`` keeps the default (C-D58) split exactly, so an untouched layout never changes any size.
+``row_ratio`` controls the agent-tab share of the body height. The legacy
+``col_ratio`` is retained in stored layouts and ignored by the tabbed view.
 """
 from __future__ import annotations
 
@@ -16,17 +14,15 @@ import tempfile
 
 LAYOUT_FILE = "ui-layout.json"
 LAYOUT_VERSION = 1
-MIN_INNER_COLS = 10  # every pane keeps at least this many inner columns ...
-MIN_INNER_ROWS = 3  # ... and rows, whenever the window is big enough for it
-MIN_BOX_COLS = MIN_INNER_COLS + 2
+MIN_INNER_ROWS = 3  # minimum text rows when space permits
 MIN_BOX_ROWS = MIN_INNER_ROWS + 2
 MAX_FILE_BYTES = 4096
 
 
 @dataclass(frozen=True, slots=True)
 class Layout:
-    col_ratio: float | None = None  # manager | worker
-    row_ratio: float | None = None  # (manager, worker) | host shell
+    col_ratio: float | None = None  # legacy manager | worker width, retained for file compatibility
+    row_ratio: float | None = None  # agent tab | host shell
 
 
 DEFAULT_LAYOUT = Layout()
@@ -43,11 +39,6 @@ def height_bounds(body: int) -> tuple[int, int] | None:
     return (low, high) if high >= low else None
 
 
-def width_bounds(cols: int) -> tuple[int, int] | None:
-    low, high = MIN_BOX_COLS, cols - MIN_BOX_COLS
-    return (low, high) if high >= low else None
-
-
 def top_height(body: int, ratio: float | None) -> int:
     """Box height of the top row (the bottom row gets ``body - result``)."""
     default = max(1, (body + 1) // 2)
@@ -57,23 +48,9 @@ def top_height(body: int, ratio: float | None) -> int:
     return min(max(_round(ratio * body), bounds[0]), bounds[1])
 
 
-def left_width(cols: int, ratio: float | None) -> int:
-    """Box width of the manager pane (the worker pane gets ``cols - result``)."""
-    default = max(1, cols // 2)
-    bounds = width_bounds(cols)
-    if ratio is None or bounds is None:
-        return default
-    return min(max(_round(ratio * cols), bounds[0]), bounds[1])
-
-
 def clamp_height(body: int, height: int) -> int:
     bounds = height_bounds(body)
     return height if bounds is None else min(max(height, bounds[0]), bounds[1])
-
-
-def clamp_width(cols: int, width: int) -> int:
-    bounds = width_bounds(cols)
-    return width if bounds is None else min(max(width, bounds[0]), bounds[1])
 
 
 # -- persistence ---------------------------------------------------------------------------------------------

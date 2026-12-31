@@ -32,7 +32,8 @@ import termios
 import time
 import unittest
 
-from independent_support_cw06 import SID, RecordingSender, ScriptedServer, UiPty, modes_restored, snap
+from independent_support_cw06 import AGENT_STUB_HEADER, SID, RecordingSender, ScriptedServer, UiPty, modes_restored, snap
+from wcwidth import wcswidth
 from workbench.contracts import ui_v1
 from workbench.contracts.v1 import DisplayChunk, PaneId
 from workbench.ui.product.input import PARTIAL_HOLD_SECONDS, PREFIX
@@ -57,7 +58,7 @@ def numbered(pane: PaneId, first: int, last: int) -> bytes:
 
 def cell(pane: PaneId, col: int, row: int, rows: int = ROWS, cols: int = COLS) -> tuple[int, int]:
     """1-based outer-terminal (x, y) of the 1-based pane-local interior cell (col, row), from the documented layout."""
-    top, left, _, _ = pane_boxes(rows, cols)[pane]
+    top, left, _, _ = pane_boxes(rows, cols, active_agent=pane)[pane]
     return left + 1 + col, top + 1 + row
 
 
@@ -88,7 +89,14 @@ class M:
         self.now += 1
         self.model.handle_input(data, now=self.now)
         self.model.flush_input(now=self.now + PARTIAL_HOLD_SECONDS + 0.01)
-
+    def show(self, pane):
+        """Bring an agent into view for a pointer test, restoring shell focus if needed."""
+        if pane is not PaneId.HOST_SHELL and self.model.active_agent is not pane:
+            focus = self.model.focus
+            self.model.set_focus(pane)
+            if focus is PaneId.HOST_SHELL:
+                self.model.set_focus(focus)
+            self.base = len(self.sender.sent)
     def wheel(self, pane: PaneId, up: bool = True, n: int = 1, col: int = 5, row: int = 3) -> None:
         x, y = cell(pane, col, row, self.rows, self.cols)
         self.keys(sgr(64 if up else 65, x, y) * n)
@@ -130,7 +138,7 @@ class WheelTests(unittest.TestCase):
     def test_wheel_scrolls_only_the_pane_under_the_pointer_and_sends_nothing(self):
         for target in ALL:
             with self.subTest(target=target.value):
-                m = M()
+                m = M(focus=target.value)
                 live_first = {p: m.first(p) for p in ALL}
                 m.wheel(target)
                 moved = live_first[target] - m.first(target)
@@ -141,7 +149,7 @@ class WheelTests(unittest.TestCase):
                     if other is not target:
                         self.assertTrue(m.is_live(other), f"{other.value} moved when the wheel was over {target.value}")
                 self.assertEqual(m.new(), [], "a wheel scroll sent something to the backend")
-                self.assertIs(m.model.focus, PaneId.MANAGER_OMP, "the wheel changed focus")
+                self.assertIs(m.model.focus, target, "the wheel changed focus")
                 m.wheel(target, n=4)
                 self.assertGreater(live_first[target] - m.first(target), moved, "more notches did not scroll further")
                 m.wheel(target, up=False, n=10)  # back down (more than enough): exactly live again
@@ -151,7 +159,7 @@ class WheelTests(unittest.TestCase):
     def test_wheel_up_stops_at_the_oldest_line_and_down_at_live_is_a_noop(self):
         for pane in ALL:
             with self.subTest(pane=pane.value):
-                m = M()
+                m = M(focus=pane.value)
                 m.wheel(pane, up=False, n=3)  # at live: nothing
                 self.assertTrue(m.is_live(pane))
                 m.wheel(pane, n=200)
@@ -165,7 +173,7 @@ class WheelTests(unittest.TestCase):
         for pane in ALL:
             m.feed(pane, b"only\r\nthree\r\nlines\r\n")
         m.base = len(m.sender.sent)
-        for pane in ALL:
+        for pane in m.model.visible_boxes():
             m.wheel(pane, n=3)
             self.assertTrue(m.is_live(pane))
         self.assertEqual(m.new(), [])
@@ -183,12 +191,12 @@ class WheelTests(unittest.TestCase):
         boxes = pane_boxes(ROWS, COLS)
         spots = [(1, 1), (5, 2), (COLS, 1), (10, ROWS), (COLS, ROWS), (9999, 9999)]
         for pane, (top, left, height, width) in boxes.items():
-            spots += [(left + 6, top + 1), (left + 6, top + height),  # top / bottom border (1-based)
+            spots += [(left + 2, top + 1), (left + 6, top + height),  # top / bottom border (1-based)
                       (left + 1, top + 4), (left + width, top + 4)]  # left / right border
         for name, button, release in (("wheel_up", 64, False), ("wheel_down", 65, False), ("click", 0, False),
                                       ("release", 0, True)):
             m = M()
-            m.wheel(PaneId.WORKER_OMP, n=2)  # a scrolled pane must not move either
+            m.wheel(PaneId.MANAGER_OMP, n=2)  # a scrolled pane must not move either
             before = {p: m.view(p) for p in ALL}
             for x, y in spots:
                 with self.subTest(event=name, at=(x, y)):
@@ -202,7 +210,7 @@ class WheelTests(unittest.TestCase):
         m.keys(P + b"[")
         m.wheel(PaneId.MANAGER_OMP, n=3)
         m.keys(b"q")
-        m.keys(P + b"?")
+        m.keys(P + b"\x1bOP")
         m.wheel(PaneId.HOST_SHELL, n=3)
         m.keys(b" ")
         self.assertEqual(m.new_of("input") + m.new_of("paste"), [])
@@ -275,7 +283,9 @@ class AutoReturnTests(unittest.TestCase):
     KEYS = (b"a", b"\r", b"\x03", b"\x1b[A", "한".encode(), PGUP, b"\x7f", b"/help\r")
 
     def scroll_everything(self, m: M, focus: PaneId) -> dict[PaneId, list[str]]:
-        for i, pane in enumerate(ALL):
+        panes = [p for p in ALL if p is not focus]
+        for i, pane in enumerate([*panes, focus]):
+            m.show(pane)
             m.wheel(pane, n=4 + 3 * i)
         return {p: m.view(p) for p in ALL if p is not focus}
 
@@ -303,7 +313,9 @@ class AutoReturnTests(unittest.TestCase):
 
     def test_a_key_for_the_focused_pane_leaves_other_scrolled_panes_where_they_are(self):
         m = M(focus="host_shell")
+        m.show(PaneId.MANAGER_OMP)
         m.wheel(PaneId.MANAGER_OMP, n=6)
+        m.show(PaneId.WORKER_OMP)
         m.wheel(PaneId.WORKER_OMP, n=9)
         before = {p: m.view(p) for p in (PaneId.MANAGER_OMP, PaneId.WORKER_OMP)}
         m.keys(b"x")
@@ -331,7 +343,7 @@ class AutoReturnTests(unittest.TestCase):
         before = {p: m.view(p) for p in ALL}
         m.keys(P + b"2")
         self.assertEqual({p: m.view(p) for p in ALL}, before, "prefix focus change moved a view")
-        x, y = cell(PaneId.MANAGER_OMP, 3, 3)
+        x, y = 5, 3  # Manager tab on the upper border
         m.keys(sgr(0, x, y) + sgr(0, x, y, True))  # click focuses the scrolled manager pane
         self.assertIs(m.model.focus, PaneId.MANAGER_OMP)
         self.assertEqual({p: m.view(p) for p in ALL}, before, "a click moved a view")
@@ -347,7 +359,7 @@ class AltScreenTests(unittest.TestCase):
         for name, enter in self.ENTER.items():
             for pane in ALL:
                 with self.subTest(mode=name, pane=pane.value):
-                    m = M()
+                    m = M(focus=pane.value)
                     m.feed(pane, enter + b"vim-like app")
                     m.base = len(m.sender.sent)
                     m.wheel(pane, up=True)
@@ -387,7 +399,7 @@ class AltScreenTests(unittest.TestCase):
         self.assertEqual(m.new(), [])
 
     def test_alternate_screen_with_app_mouse_tracking_forwards_the_wheel_not_arrows(self):
-        m = M()
+        m = M(focus="worker_omp")
         pane = PaneId.WORKER_OMP
         m.feed(pane, b"\x1b[?1049h\x1b[?1000h\x1b[?1006h")
         m.base = len(m.sender.sent)
@@ -411,24 +423,34 @@ class TrackingTests(unittest.TestCase):
         for mode in (b"1000", b"1002", b"1003"):
             for pane in ALL:
                 with self.subTest(mode=mode, pane=pane.value):
-                    m = M()
+                    m = M(focus="host_shell" if pane is not PaneId.HOST_SHELL else "manager_omp")
+                    m.show(pane)
                     m.feed(pane, b"\x1b[?" + mode + b"h\x1b[?1006h")
                     m.base = len(m.sender.sent)
+                    initial_focus = m.model.focus
                     for button, release, want in ((64, False, b"\x1b[<64;9;4M"), (65, False, b"\x1b[<65;9;4M"),
                                                   (0, False, b"\x1b[<0;9;4M"), (0, True, b"\x1b[<0;9;4m")):
                         before = len(m.sender.payloads("input", pane.value))
+                        event_start = len(m.new())
                         x, y = cell(pane, 9, 4)
                         m.keys(sgr(button, x, y, release))
                         self.assertEqual(m.sender.payloads("input", pane.value)[before:], want)
+                        expected = [("input", {"pane": pane.value}, want)]
+                        if button == 0 and not release:
+                            expected.insert(0, ("focus", {"pane": pane.value}, b""))
+                        self.assertEqual(expected, [event[:3] for event in m.new()[event_start:]])
+                        if button in (64, 65):
+                            self.assertIs(initial_focus, m.model.focus, "wheel must not change focus")
                     self.assertEqual(m.sender.payloads("input", None), m.sender.payloads("input", pane.value))
                     self.assertTrue(m.is_live(pane), "a tracked pane must not be scrolled by the UI")
-                    self.assertIs(m.model.focus, PaneId.MANAGER_OMP, "a click on a tracked pane changed focus")
-                    self.assertEqual(m.new_of("focus"), [])
+                    self.assertIs(pane, m.model.focus, "left press focuses the tracking target")
+                    self.assertEqual([("focus", {"pane": pane.value}, b"")],
+                                     [event[:3] for event in m.new_of("focus")])
 
     def test_legacy_x10_encoding_without_1006(self):
         for pane in ALL:
             with self.subTest(pane=pane.value):
-                m = M()
+                m = M(focus=pane.value)
                 m.feed(pane, b"\x1b[?1000h")
                 m.base = len(m.sender.sent)
                 x, y = cell(pane, 12, 5)
@@ -447,6 +469,7 @@ class TrackingTests(unittest.TestCase):
         m.wheel(PaneId.MANAGER_OMP)  # manager did not ask: the view scrolls
         self.assertIn("SCROLL", m.title(PaneId.MANAGER_OMP))
         self.assertEqual(m.new(), [])
+        m.show(PaneId.WORKER_OMP)
         m.wheel(PaneId.WORKER_OMP, col=5, row=3)
         self.assertEqual(m.sender.payloads("input", "worker_omp"), b"\x1b[<64;5;3M")
         m.feed(PaneId.WORKER_OMP, b"\x1b[?1000l")
@@ -482,7 +505,10 @@ class ClickFocusTests(unittest.TestCase):
                     continue
                 with self.subTest(start=start.value, target=target.value):
                     m = M(focus=start.value)
-                    x, y = cell(target, 8, 3)
+                    if target not in m.model.visible_boxes():
+                        x, y = next((left + 2, 3) for tab, left, _, _ in m.model.agent_tabs() if tab is target)
+                    else:
+                        x, y = cell(target, 8, 3)
                     m.keys(sgr(0, x, y))
                     m.keys(sgr(0, x, y, True))
                     self.assertIs(m.model.focus, target)
@@ -499,6 +525,7 @@ class ClickFocusTests(unittest.TestCase):
         for button in (0, 1, 2, 32, 34, 35):
             m.keys(sgr(button, x, y) + sgr(button, x, y, True))
         for target in (PaneId.MANAGER_OMP, PaneId.WORKER_OMP):
+            m.show(target)
             x, y = cell(target, 8, 3)
             for button in (1, 2, 32, 34, 35):
                 m.keys(sgr(button, x, y) + sgr(button, x, y, True))
@@ -523,14 +550,14 @@ class ToggleTests(unittest.TestCase):
         self.assertEqual(m.new(), [])
 
     def test_a_late_mouse_report_while_capture_is_off_does_nothing_and_never_leaks(self):
-        m = M()
+        m = M(focus="worker_omp")
         m.keys(P + b"m")
         x, y = cell(PaneId.WORKER_OMP, 4, 3)
         m.keys(sgr(64, x, y) * 3 + sgr(0, x, y) + sgr(0, x, y, True))
         self.assertEqual(m.new(), [], "a mouse report was acted on / leaked while capture is off")
         for pane in ALL:
             self.assertTrue(m.is_live(pane))
-        self.assertIs(m.model.focus, PaneId.MANAGER_OMP)
+        self.assertIs(m.model.focus, PaneId.WORKER_OMP)
         m.keys(P + b"m")
         m.wheel(PaneId.WORKER_OMP)
         self.assertIn("SCROLL", m.title(PaneId.WORKER_OMP), "wheel scrolling did not come back after re-enabling")
@@ -578,7 +605,7 @@ class LeakTests(unittest.TestCase):
         self.assertEqual(m.new_of("paste"), [])
 
     def test_a_burst_of_wheel_reports_in_one_read_is_handled(self):
-        m = M()
+        m = M(focus="worker_omp")
         x, y = cell(PaneId.WORKER_OMP, 5, 3)
         m.keys(sgr(64, x, y) * 500)
         self.assertEqual(m.new(), [])
@@ -592,7 +619,7 @@ class LeakTests(unittest.TestCase):
             for code in codes:
                 for release in (False, True):
                     with self.subTest(pane=pane.value, button=code, release=release):
-                        m = M()
+                        m = M(focus=pane.value)
                         x, y = cell(pane, 6, 3)
                         m.keys(sgr(code, x, y, release))
                         m.keys(sgr(code, 12345, 54321, release))
@@ -650,7 +677,7 @@ def boxes(screen_lines: list[str]) -> list[tuple[int, int, int, int]]:
     """(row0, col0, height, width) of manager, worker, host interiors from the UI's own ACS border rows."""
     top = next(i for i, ln in enumerate(screen_lines) if ln.startswith("lq"))
     mid = next(i for i, ln in enumerate(screen_lines) if i > top and ln.startswith("mq"))
-    host_top = next(i for i, ln in enumerate(screen_lines) if i > mid and ln.startswith("lq"))
+    host_top = next(i for i, ln in enumerate(screen_lines) if i > mid and ln.startswith(("lq", "l[1 Host ")))
     host_bottom = next(i for i, ln in enumerate(screen_lines) if i > host_top and ln.startswith("mq"))
     out = [(top + 1, m.start() + 1, mid - top - 1, len(m.group(1))) for m in re.finditer(r"m(q+)j", screen_lines[mid])]
     out += [(host_top + 1, m.start() + 1, host_bottom - host_top - 1, len(m.group(1)))
@@ -659,10 +686,10 @@ def boxes(screen_lines: list[str]) -> list[tuple[int, int, int, int]]:
 
 
 def layout_drawn(ui) -> bool:
-    """True once the UI's three pane borders are all on the screen (the pane text can arrive before the host
+    """True once both visible pane borders are on the screen (the pane text can arrive before the host
     pane's bottom border is drawn)."""
     try:
-        return len(boxes(ui.screen_text().split("\n"))) == 3
+        return len(boxes(ui.screen_text().split("\n"))) == 2
     except StopIteration:
         return False
 
@@ -697,7 +724,7 @@ class PtyBase(unittest.TestCase):
 
     def lines(self, index: int) -> list[str]:
         screen = self.ui.screen_text().split("\n")
-        row0, col0, height, width = boxes(screen)[index]
+        row0, col0, height, width = boxes(screen)[int(index == 2)]
         return [screen[row0 + r][col0:col0 + width].rstrip() for r in range(height)]
 
     def nums(self, index: int) -> list[int]:
@@ -705,17 +732,17 @@ class PtyBase(unittest.TestCase):
 
     def title_line(self, index: int) -> str:
         screen = self.ui.screen_text().split("\n")
-        row0, col0, _, width = boxes(screen)[index]
+        row0, col0, _, width = boxes(screen)[int(index == 2)]
         return screen[row0 - 1][col0 - 1:col0 + width + 1]  # only this pane's part of the border row
 
     def at(self, index: int, col: int = 10, row: int = 3) -> tuple[int, int]:
-        row0, col0, _, _ = boxes(self.ui.screen_text().split("\n"))[index]
+        row0, col0, _, _ = boxes(self.ui.screen_text().split("\n"))[int(index == 2)]
         return col0 + col + 1, row0 + row + 1  # 1-based outer terminal cell of the 0-based interior cell (pane-local col+1,row+1)
 
     def fill(self, lines: int = 300) -> None:
         for index, pane in enumerate(ALL):
             self.server.display(pane.value, numbered(pane, 1, lines))
-        self.assertTrue(self.ui.wait_for(lambda: all(lines in self.nums(i) for i in range(3)), 20), self.ui.screen_text())
+        self.assertTrue(self.ui.wait_for(lambda: all(lines in self.nums(i) for i in (0, 2)), 20), self.ui.screen_text())
         self.ui.drain(0.3)
 
     def wait_settled(self, index: int, predicate) -> bool:
@@ -739,15 +766,22 @@ class PtyDirectScrollTests(PtyBase):
         base_in, base_paste = len(self.server.of("input")), len(self.server.of("paste"))
         for index in range(3):
             with self.subTest(index=index):
+                if index == 1:
+                    self.ui.send(P + b"2")
+                    self.assertTrue(self.ui.wait_text("focus: WORKER OMP", 5), self.ui.screen_text())
+                    # The header can precede repaint of the newly visible agent body.
+                    # Never use Manager residue or a partial Worker repaint as the live baseline.
+                    self.assertTrue(self.wait_settled(1, lambda n: n[-1] == 300
+                        and "worker-0300" in self.lines(1)
+                        and not any(line.startswith("manager-") for line in self.lines(1))), self.ui.screen_text())
                 before = [self.lines(i) for i in range(3)]
                 x, y = self.at(index)
                 self.ui.send(sgr(64, x, y) * 5)
                 self.assertTrue(self.wait_settled(index, lambda n, b=self.nums(index)[0]: n[0] < b), self.ui.screen_text())
                 self.assertIn("SCROLL", self.title_line(index))
-                for other in range(3):
-                    if other != index:
-                        self.assertEqual(self.lines(other), before[other], f"pane {other} changed")
-                        self.assertNotIn("SCROLL", self.title_line(other))
+                other = 0 if index == 2 else 2
+                self.assertEqual(self.lines(other), before[other], f"pane {other} changed")
+                self.assertNotIn("SCROLL", self.title_line(other))
                 self.ui.send(sgr(65, x, y) * 20)
                 self.assertTrue(self.ui.wait_for(lambda: self.lines(index) == before[index], 10), self.ui.screen_text())
                 self.assertNotIn("SCROLL", self.title_line(index))
@@ -793,12 +827,14 @@ class PtyDirectScrollTests(PtyBase):
 
     def test_click_focuses_a_pane_and_wheel_over_others_keeps_focus(self):
         self.fill(60)
-        x, y = self.at(1)
+        x, y = self.at(0)
         self.ui.send(sgr(64, x, y))  # wheel: no focus change
-        self.ui.drain(0.5)
+        self.assertTrue(self.ui.wait_text("MANAGER OMP [SCROLL", 5), self.ui.screen_text())
         self.assertEqual(self.server.of("focus"), [])
-        self.ui.send(sgr(0, x, y) + sgr(0, x, y, True))
-        self.assertTrue(self.server.wait(lambda: any(f.header["pane"] == "worker_omp" for f in self.server.of("focus"))))
+        bar = self.ui.screen_text().splitlines()[2]
+        x = wcswidth(bar[:bar.index("WORKER OMP")]) + 4
+        self.ui.send(sgr(0, x, 3) + sgr(0, x, 3, True))
+        self.assertTrue(self.server.wait(lambda: any(f.header["pane"] == "worker_omp" for f in self.server.of("focus"))), self.ui.screen_text())
         self.assertTrue(self.ui.wait_text("focus: WORKER OMP", 10), self.ui.screen_text())
         x, y = self.at(2)
         self.ui.send(sgr(0, x, y) + sgr(0, x, y, True))
@@ -822,11 +858,15 @@ class PtyDirectScrollTests(PtyBase):
         self.fill()
         self.server.display("worker_omp", b"\x1b[?1000h\x1b[?1006h")
         time.sleep(0.3)
+        self.ui.send(P + b"2")
+        self.assertTrue(self.ui.wait_text("focus: WORKER OMP", 5))
         x, y = self.at(1, col=6, row=3)  # 0-based interior cell (6, 3) = pane-local 1-based (7, 4)
         self.ui.send(sgr(64, x, y))
         self.assertTrue(self.server.wait(lambda: self.server.payloads("input", "worker_omp") == b"\x1b[<64;7;4M"),
                         self.server.payloads("input"))
         self.assertNotIn("SCROLL", self.title_line(1))
+        self.ui.send(P + b"1")
+        self.assertTrue(self.ui.wait_text("focus: MANAGER OMP", 5))
         x, y = self.at(0)
         self.ui.send(sgr(64, x, y) * 3)
         self.assertTrue(self.ui.wait_for(lambda: "SCROLL" in self.title_line(0), 10), self.ui.screen_text())
@@ -940,13 +980,9 @@ def live_last(lines: list[str]) -> int:
 
 
 # --- real entrypoint + real backend + stub OMP (zero model turns) -------------------------------------------------
-STUB = '''#!/usr/bin/env python3
-import os, sys, tty
-if "--version" in sys.argv:
-    print("omp/18.2.10"); sys.exit(0)
-role = os.environ.get("WORKBENCH_G3_ROLE", "?")
+STUB = AGENT_STUB_HEADER + '''role = os.environ.get("WORKBENCH_G3_ROLE", "?")
 tty.setraw(0)
-sys.stdout.write(f"STUB-OMP {role} ready\\r\\n> "); sys.stdout.flush()
+sys.stdout.write(f"STUB {role} ready\\r\\n> "); sys.stdout.flush()
 while True:
     data = os.read(0, 4096)
     if not data:
@@ -1005,13 +1041,14 @@ class RealEntrypointRuntime(unittest.TestCase):
         self.omp = self.root / "omp"
         self.omp.write_text(STUB)
         self.omp.chmod(0o755)
+        self.env = dict(ENV, HOME=str(self.root), WORKBENCH_PI=str(self.omp), OPENAI_API_KEY="fixture-only")
         self.data = self.root / "d"
         self.seen: dict[int, str] = {}
         self.leaked: list[int] = []
         self.addCleanup(self.stop_backend)
 
     def cli(self, *args, timeout=60):
-        return subprocess.run([sys.executable, "-c", MAIN, *args], env=ENV, cwd=self.root, capture_output=True,
+        return subprocess.run([sys.executable, "-c", MAIN, *args], env=self.env, cwd=self.root, capture_output=True,
                               text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 
     def wait_backend_reachable(self, deadline=30.0):
@@ -1051,7 +1088,7 @@ class RealEntrypointRuntime(unittest.TestCase):
         ui.rows, ui.cols = ROWS, COLS
         ui.process = subprocess.Popen(["/usr/bin/setsid", "--ctty", sys.executable, "-c", MAIN, "attach",
                                        "--data-dir", str(self.data)],
-                                      stdin=slave, stdout=slave, stderr=slave, env=ENV, close_fds=True)
+                                      stdin=slave, stdout=slave, stderr=slave, env=self.env, close_fds=True)
         os.close(slave)
         ui.fd, ui.output = master, bytearray()
         ui.before_file = ui.after_file = ui.status_file = self.root / "unused"
@@ -1068,12 +1105,14 @@ class RealEntrypointRuntime(unittest.TestCase):
             return None
 
     def test_direct_scroll_in_the_real_entrypoint(self):
-        started = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "3")
+        started = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "20")
         self.assertIn("starting backend", started.stdout)
         self.wait_backend_reachable()
         ui = self.attach_ui()
-        self.assertTrue(ui.wait_for(lambda: "STUB-OMP manager ready" in ui.screen_text()
-                                    and "STUB-OMP worker ready" in ui.screen_text(), 30), ui.screen_text())
+        self.assertTrue(ui.wait_text("STUB manager ready", 30), ui.screen_text())
+        for tab, role in ((b"2", "worker"), (b"1", "manager")):
+            ui.send(bytes([PREFIX]) + tab)
+            self.assertTrue(ui.wait_for(lambda: f"STUB {role} ready" in ui.screen_text(), 30), ui.screen_text())
         self.seen.update(procs_naming(self.root))
         ui.drain(0.3)
         self.assertTrue(ui.wait_for(lambda: layout_drawn(ui), 10), ui.screen_text())
@@ -1084,7 +1123,7 @@ class RealEntrypointRuntime(unittest.TestCase):
 
         def host() -> list[str]:
             lines = ui.screen_text().split("\n")
-            row0, col0, height, width = boxes(lines)[2]
+            row0, col0, height, width = boxes(lines)[1]
             return [lines[row0 + r][col0:col0 + width].rstrip() for r in range(height)]
 
         def numbers() -> list[int]:
@@ -1092,10 +1131,10 @@ class RealEntrypointRuntime(unittest.TestCase):
 
         def host_title() -> str:
             lines = ui.screen_text().split("\n")
-            return lines[boxes(lines)[2][0] - 1]
+            return lines[boxes(lines)[1][0] - 1]
 
         def cell_of(index: int, col: int = 10, row: int = 3) -> tuple[int, int]:
-            row0, col0, _, _ = boxes(ui.screen_text().split("\n"))[index]
+            row0, col0, _, _ = boxes(ui.screen_text().split("\n"))[int(index == 2)]
             return col0 + col + 1, row0 + row + 1
 
         # host shell: 400 lines, then wheel over the host pane
@@ -1135,13 +1174,14 @@ class RealEntrypointRuntime(unittest.TestCase):
         self.assertIsNone(re.search(r"\[(manager|worker) got", ui.screen_text()), "a wheel reached a stub OMP")
         # click: worker pane takes focus (status --json), then manager, then host
         self.assertEqual(self.focus_now(), "host_shell")
-        wx, wy = cell_of(1)
+        bar = ui.screen_text().splitlines()[2]
+        wx, wy = wcswidth(bar[:bar.index("WORKER PI")]) + 2, 3
         ui.send(sgr(0, wx, wy) + sgr(0, wx, wy, True))
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and self.focus_now() != "worker_omp":
             ui.drain(0.2)
         self.assertEqual(self.focus_now(), "worker_omp", "a click on the worker pane did not focus it")
-        self.assertTrue(ui.wait_text("focus: WORKER OMP", 10), ui.screen_text())
+        self.assertTrue(ui.wait_text("focus: WORKER PI", 10), ui.screen_text())
         ui.drain(0.5)
         self.assertIsNone(re.search(r"\[(manager|worker) got", ui.screen_text()), "a click was typed into a stub OMP")
         hx, hy = cell_of(2)
@@ -1161,7 +1201,7 @@ class RealEntrypointRuntime(unittest.TestCase):
         for mode in ("1000", "1006", "2004"):
             on, off = mode_state(out, mode)
             self.assertGreater(off, on, f"?{mode}l not left in the output after detach")
-        self.assertEqual(len(geo), 3)
+        self.assertEqual(len(geo), 2)
         self.assertEqual(self.cli("status", "--data-dir", str(self.data), "--json").returncode, 0)
         self.stop_backend()
         self.assertEqual(self.leaked, [], f"leaked processes: {self.leaked}")

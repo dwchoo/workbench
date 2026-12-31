@@ -153,8 +153,8 @@ test("CS-06 S4 schema: worker terminal gains an optional nullable uuid stop; str
 	const worker = await startBridge("worker");
 	try {
 		const terminal = worker.tools.get("terminal")!;
-		assert.deepEqual(Object.keys(terminal.parameters.properties).sort(), ["command", "stop"]);
-		assert.deepEqual(terminal.parameters.required, ["command"], "stop must not be required");
+		assert.deepEqual(Object.keys(terminal.parameters.properties).sort(), ["command", "commands", "cursor", "epoch", "observe", "shell_generation", "shell_id", "stop", "task_id"]);
+		assert.deepEqual([...terminal.parameters.required].sort(), ["command", "commands", "cursor", "epoch", "observe", "shell_generation", "shell_id", "stop", "task_id"], "strict schema requires nullable optional fields");
 		assert.equal(terminal.parameters.additionalProperties, false);
 		assert.equal(terminal.strict, true);
 		assert.equal(terminal.loadMode, "essential");
@@ -162,15 +162,16 @@ test("CS-06 S4 schema: worker terminal gains an optional nullable uuid stop; str
 		assert.deepEqual([...stop.type].sort(), ["null", "string"], "optional fields are nullable in a strict schema");
 		assert.match(stop.description, /null when not used/i);
 		// `stop` carries a command_id: uuid or blank (blank = not used, SPEC) or null; nothing else.
-		for (const accepted of [CMD_ID, "", null]) assert.deepEqual(validate(terminal.parameters, { command: null, stop: accepted }), [], String(accepted));
+		const extra = { observe: null, cursor: null, epoch: null, commands: null, shell_id: null, shell_generation: null, task_id: null };
+		for (const accepted of [CMD_ID, "", null]) assert.deepEqual(validate(terminal.parameters, { ...extra, command: null, stop: accepted }), [], String(accepted));
 		for (const rejected of ["not-a-uuid", CMD_ID + "x", " " + CMD_ID, CMD_ID + "\n", 7, true, {}, []]) {
-			assert.notDeepEqual(validate(terminal.parameters, { command: null, stop: rejected }), [], JSON.stringify(rejected));
+			assert.notDeepEqual(validate(terminal.parameters, { ...extra, command: null, stop: rejected }), [], JSON.stringify(rejected));
 		}
-		assert.notDeepEqual(validate(terminal.parameters, { command: null, stop: CMD_ID, extra: 1 }), [], "strict: no extra key");
-		// the old call shapes still validate
-		assert.deepEqual(validate(terminal.parameters, { command: "x" }), []);
-		assert.deepEqual(validate(terminal.parameters, { command: null }), []);
-		assert.notDeepEqual(validate(terminal.parameters, { stop: CMD_ID }), [], "command remains required (null for a stop)");
+		assert.notDeepEqual(validate(terminal.parameters, { ...extra, command: null, stop: CMD_ID, extra: 1 }), [], "strict: no extra key");
+		// the old call shapes validate with nullable strict fields present
+		assert.deepEqual(validate(terminal.parameters, { ...extra, command: "x", stop: null }), []);
+		assert.deepEqual(validate(terminal.parameters, { ...extra, command: null, stop: null }), []);
+		assert.notDeepEqual(validate(terminal.parameters, { ...extra, stop: CMD_ID }), [], "command remains required (null for a stop)");
 	} finally { await worker.close(); }
 });
 
@@ -421,7 +422,7 @@ test("CS-06 S4 manager: stop_command registered strict (both required, uuid, rea
 	try {
 		const names = [...manager.tools.keys()];
 		assert.equal(names.filter(name => name === "stop_command").length, 1);
-		assert.ok(!manager.tools.has("terminal"), "Manager must not hold terminal");
+		assert.ok(manager.tools.has("terminal"), "T14: Manager holds shared Host terminal");
 		for (const legacy of ["to_worker", "restart_worker", "workbench_status", "stop_survivor", "workbench_logs"]) {
 			assert.ok(manager.tools.has(legacy), `${legacy} still registered`);
 		}

@@ -1,0 +1,25 @@
+{
+  "feature_id": "shared-host-terminal",
+  "status": "phase1_authorized",
+  "approved_by": "user",
+  "approval_reference": "2026-12-30 사용자 ‘진행해.’ — 5개 결정 반영 뒤 Phase 1 결함 수정 및 SSH 선행 실험",
+  "scope": "기존 계획의 T01~T05, T20·T23 선행 실험 및 검증. 파생 명세 파일은 진행 요청 후 작성함.",
+  "brief_revision": "b1",
+  "spec_revision": "s1",
+  "plan_revision": "p1",
+  "bundle_files": [
+    "PLAN-DRAFT.md",
+    "BRIEF.md",
+    "tickets/T01.md",
+    "tickets/T02.md",
+    "tickets/T03.md",
+    "tickets/T04.md",
+    "tickets/T05.md",
+    "tickets/T20.md",
+    "tickets/P1-G.md",
+    "SPEC.md",
+    "PLAN.json",
+    "requirements.json"
+  ],
+  "bundle_sha256": "5170c2d1044e7504e2488be461df05480f7cf30b35ee50354541c4ea96fb125c"
+}

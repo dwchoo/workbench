@@ -108,10 +108,10 @@ class ProductPtyTests(unittest.TestCase):
         self.assertTrue(ui.until(lambda: "MANAGER OMP" in ui.text()), ui.text())
         return server, ui
 
-    def test_renders_three_panes_focus_and_detach_restores_terminal(self):
+    def test_renders_agent_tabs_and_host_focus_and_detach_restores_terminal(self):
         server, ui = self.start(replay={"manager_omp": b"MANAGER-REPLAY\r\n", "worker_omp": "워커 화면".encode(),
                                         "host_shell": b"user@host$ "})
-        self.assertTrue(ui.until(lambda: "MANAGER-REPLAY" in ui.text() and "워커 화면" in ui.text()
+        self.assertTrue(ui.until(lambda: "MANAGER-REPLAY" in ui.text()
                                  and "user@host$" in ui.text()), ui.text())
         text = ui.text()
         for needle in ("MANAGER OMP", "WORKER OMP", "HOST SHELL", "focus: MANAGER OMP", "host 입력 owner: user",
@@ -121,9 +121,12 @@ class ProductPtyTests(unittest.TestCase):
         self.assertIn("size", attach)
         # per-pane resize with real sizes, nothing unusual before user action
         self.assertGreaterEqual(len(server.received("resize")), 3)
-        # focus switch
+        self.assertNotIn("워커 화면", text)
+        ui.send(P + b"2")
+        self.assertTrue(ui.until(lambda: "워커 화면" in ui.text() and "MANAGER-REPLAY" not in ui.text()), ui.text())
+        self.assertIn("user@host$", ui.text())
         ui.send(P + b"3")
-        self.assertTrue(server.wait_for(lambda: server.received("focus")))
+        self.assertTrue(server.wait_for(lambda: len(server.received("focus")) >= 2))
         self.assertEqual("host_shell", server.received("focus")[-1].header["pane"])
         self.assertTrue(ui.until(lambda: "focus: HOST SHELL" in ui.text() and "host 입력 owner: user" in ui.text()),
                         ui.text())
@@ -132,8 +135,8 @@ class ProductPtyTests(unittest.TestCase):
         ui.send(b"ls\r")
         self.assertTrue(server.wait_for(lambda: any(f.payload == b"ls\r" for f in server.received("input"))))
         # help overlay
-        ui.send(P + b"?")
-        self.assertTrue(ui.until(lambda: "prefix" in ui.text() and "detach" in ui.text() and "임시" in ui.text()))
+        ui.send(P + b"\x1bOP")
+        self.assertTrue(ui.until(lambda: "prefix" in ui.text() and "detach" in ui.text() and "Workbench 키" in ui.text()))
         ui.send(b" ")
         # detach
         ui.send(P + b"q")
@@ -166,7 +169,7 @@ class ProductPtyTests(unittest.TestCase):
         os.killpg(ui.proc.pid, signal.SIGWINCH)
         self.assertTrue(server.wait_for(lambda: len(server.received("resize")) >= before + 3))
         latest = {f.header["pane"]: (f.header["rows"], f.header["cols"]) for f in server.received("resize")[-3:]}
-        self.assertEqual({"manager_omp": (17, 73), "worker_omp": (17, 73), "host_shell": (16, 148)}, latest)
+        self.assertEqual({"manager_omp": (17, 148), "worker_omp": (17, 148), "host_shell": (16, 148)}, latest)
         ui.send(P + b"q")
         ui.wait_exit()
 
@@ -324,10 +327,10 @@ class ProductPtyTests(unittest.TestCase):
     # -- P3-1: cursor ------------------------------------------------------------
     def test_cursor_visible_again_after_help_closes(self):
         server, ui = self.start()
-        ui.send(P + b"?")
-        self.assertTrue(ui.until(lambda: "임시" in ui.text()))
+        ui.send(P + b"\x1bOP")
+        self.assertTrue(ui.until(lambda: "Workbench 키" in ui.text()))
         ui.send(b" ")
-        self.assertTrue(ui.until(lambda: "임시" not in ui.text()))
+        self.assertTrue(ui.until(lambda: "Workbench 키" not in ui.text()))
         ui.drain(0.3)
         raw = bytes(ui.raw)
         self.assertGreater(raw.rfind(b"\x1b[?25h"), raw.rfind(b"\x1b[?25l"), "cursor left hidden after help")
@@ -335,25 +338,27 @@ class ProductPtyTests(unittest.TestCase):
         ui.wait_exit()
 
     # -- C-D58: layout and host shell scrollback -----------------------------------------------------------
-    def test_layout_omp_panes_side_by_side_on_top_host_full_width_below(self):
+    def test_agent_tabs_share_the_full_width_above_the_host(self):
         server, ui = self.start(replay={"manager_omp": b"MGR-TEXT", "worker_omp": b"WRK-TEXT",
                                         "host_shell": b"user@host$ "})
-        self.assertTrue(ui.until(lambda: "MGR-TEXT" in ui.text() and "WRK-TEXT" in ui.text()
+        self.assertTrue(ui.until(lambda: "MGR-TEXT" in ui.text()
                                  and "user@host$" in ui.text()), ui.text())
         rows = ui.screen.display
         row_of = {name: next(i for i, line in enumerate(rows) if name in line)
-                  for name in ("MANAGER OMP *FOCUS*", "WORKER OMP", "HOST SHELL", "MGR-TEXT", "WRK-TEXT", "user@host$")}
+                  for name in ("MANAGER OMP *FOCUS*", "WORKER OMP", "HOST SHELL", "MGR-TEXT", "user@host$")}
         self.assertEqual(row_of["MANAGER OMP *FOCUS*"], row_of["WORKER OMP"])
-        self.assertEqual(row_of["MGR-TEXT"], row_of["WRK-TEXT"])
+        self.assertNotIn("WRK-TEXT", ui.text())
         self.assertLess(row_of["MGR-TEXT"], row_of["HOST SHELL"])
         self.assertLess(row_of["HOST SHELL"], row_of["user@host$"])
-        top_line = rows[row_of["WORKER OMP"]]
-        self.assertEqual(60, top_line.index("WORKER OMP") - 3)  # worker box starts at half of 120 columns (corner + space)
+        ui.send(P + b"2")
+        self.assertTrue(ui.until(lambda: "WRK-TEXT" in ui.text() and "MGR-TEXT" not in ui.text()), ui.text())
+        self.assertIn("WRK-TEXT", ui.screen.display[row_of["MGR-TEXT"]])
+        self.assertIn("user@host$", ui.screen.display[row_of["user@host$"]])
         # host frame spans the whole width: its bottom border is one unbroken run right above the footer
         bottom_border = next(line for line in reversed(rows[:-1]) if line.strip())
         self.assertEqual(120, len(bottom_border.rstrip()))
         sizes = {f.header["pane"]: (f.header["rows"], f.header["cols"]) for f in server.received("resize")}
-        self.assertEqual({"manager_omp": (12, 58), "worker_omp": (12, 58), "host_shell": (11, 118)}, sizes)
+        self.assertEqual({"manager_omp": (12, 118), "worker_omp": (12, 118), "host_shell": (11, 118)}, sizes)
         ui.send(P + b"q")
         ui.wait_exit()
 
@@ -422,27 +427,30 @@ class ProductPtyTests(unittest.TestCase):
     def test_wheel_scrolls_the_pane_under_the_pointer_and_typing_returns_to_live(self):
         lines = b"".join(b"m %03d\r\n" % i for i in range(60))
         server, ui = self.start(replay={"manager_omp": lines, "worker_omp": lines.replace(b"m ", b"w ")})
-        self.assertTrue(ui.until(lambda: "m 059" in ui.text() and "w 059" in ui.text()), ui.text())
-        ui.send(sgr(64, 90, 8) + sgr(64, 90, 8))  # wheel up over the WORKER pane (right half)
+        self.assertTrue(ui.until(lambda: "m 059" in ui.text()), ui.text())
+        ui.send(P + b"2")
+        self.assertTrue(ui.until(lambda: "w 059" in ui.text()), ui.text())
+        ui.send(sgr(64, 90, 8) + sgr(64, 90, 8))
         self.assertTrue(ui.until(lambda: "WORKER OMP [SCROLL live보다 6줄" in ui.text() and "w 043" in ui.text()),
                         ui.text())  # older worker lines are shown again
         self.assertNotIn("MANAGER OMP [SCROLL", ui.text())
-        self.assertIn("m 059", ui.text())  # the manager pane still shows its live screen
+        self.assertNotIn("m 059", ui.text())
         server.display("worker_omp", b"NEW-WHILE-SCROLLED\r\n", seq=3)
         ui.drain(0.3)
         self.assertNotIn("NEW-WHILE-SCROLLED", ui.text())  # the held view does not jump
         ui.send(sgr(65, 90, 8))
         self.assertTrue(ui.until(lambda: "live보다 4줄" in ui.text()), ui.text())  # 6 + 1 new line - 3
-        # typing goes to the focused (manager) pane; the scrolled worker view is left alone
+        ui.send(P + b"1")
+        self.assertTrue(ui.until(lambda: "m 059" in ui.text()), ui.text())
+        # typing in Manager leaves the hidden Worker history alone
         ui.send(b"ls\r")
         self.assertTrue(server.wait_for(lambda: server.received("input")))
         ui.drain(0.3)
         self.assertEqual([b"ls\r"], [f.payload for f in server.received("input")])
         self.assertEqual({"manager_omp"}, {f.header["pane"] for f in server.received("input")})
-        self.assertIn("WORKER OMP [SCROLL", ui.text())
         # focus the scrolled pane: the next key returns it to live and arrives exactly once
         ui.send(P + b"2")
-        self.assertTrue(server.wait_for(lambda: server.received("focus")))
+        self.assertTrue(ui.until(lambda: "WORKER OMP [SCROLL" in ui.text()), ui.text())
         ui.send(b"x")
         self.assertTrue(ui.until(lambda: "[SCROLL" not in ui.text() and "NEW-WHILE-SCROLLED" in ui.text()), ui.text())
         self.assertTrue(server.wait_for(lambda: len(server.received("input")) == 2))
@@ -467,7 +475,10 @@ class ProductPtyTests(unittest.TestCase):
     def test_prefix_m_toggles_mouse_reporting_and_a_click_focuses(self):
         server, ui = self.start()
         self.assertTrue(ui.until(lambda: "MANAGER OMP" in ui.text()))
-        ui.send(sgr(0, 90, 8))  # left click into the worker pane
+        from wcwidth import wcswidth
+        row = ui.screen.display[2]
+        x = wcswidth(row[:row.index("WORKER OMP")]) + 1
+        ui.send(sgr(0, x, 3) + sgr(0, x, 3, True))
         self.assertTrue(server.wait_for(lambda: server.received("focus")))
         self.assertEqual("worker_omp", server.received("focus")[-1].header["pane"])
         self.assertTrue(ui.until(lambda: "focus: WORKER OMP" in ui.text()))
@@ -583,22 +594,21 @@ class ProductLayoutPtyTests(unittest.TestCase):
         self.assertTrue(ui.until(lambda: b"\x1b[?1002h" in bytes(ui.raw)), "motion-while-pressed not on from start")
         server.frames.clear()
         mark = len(ui.raw)
-        ui.send(sgr(0, 60, 8))  # manager's right border
-        ui.send(sgr(32, 45, 8) + sgr(32, 41, 8))
+        ui.send(sgr(0, 60, 17))
+        ui.send(sgr(32, 60, 19) + sgr(32, 60, 21))
         ui.drain(0.3)
-        ui.send(sgr(0, 41, 8, True))
-        self.assertTrue(server.wait_for(lambda: server.received("resize")
-                                        and self.sizes(server, 2) == {"manager_omp": (12, 39),
-                                                                      "worker_omp": (12, 77)}))
+        ui.send(sgr(0, 60, 21, True))
+        self.assertTrue(server.wait_for(lambda: self.sizes(server) == {
+            "manager_omp": (16, 118), "worker_omp": (16, 118), "host_shell": (7, 118)}))
         self.assertLessEqual(len(server.received("resize")), 6)  # debounced: not one frame per motion report
         self.assertEqual([], server.received("focus") + server.received("input"))
-        self.assertTrue(ui.until(lambda: ui.screen.display[2].find("WORKER OMP") in range(40, 46)), ui.text())
+        self.assertTrue(ui.until(lambda: "HOST SHELL" in ui.screen.display[20]), ui.text())
         self.assertTrue(server.wait_for(lambda: (server.root / "ui-layout.json").exists()))
         path = server.root / "ui-layout.json"
         self.assertEqual(0o600, path.stat().st_mode & 0o777)
         data = self.layout_file(server)
         self.assertEqual(1, data["version"])
-        self.assertAlmostEqual(41 / 120, data["col_ratio"], places=6)
+        self.assertAlmostEqual(18 / 27, data["row_ratio"], places=6)
         self.assertFalse(data["zoom"])
         self.assertEqual([], [p.name for p in server.root.iterdir() if p.name.endswith(".tmp")])
         during = bytes(ui.raw[mark:])
@@ -611,21 +621,20 @@ class ProductLayoutPtyTests(unittest.TestCase):
     def test_prefix_arrows_repeat_and_zoom_reset_persist(self):
         server, ui = self.start()
         server.frames.clear()
-        ui.send(P + b"\x1b[D")
-        ui.send(b"\x1b[D")  # repeat: no prefix needed
-        self.assertTrue(server.wait_for(lambda: server.received("resize")
-                                        and self.sizes(server, 2) == {"manager_omp": (12, 54),
-                                                                      "worker_omp": (12, 62)}))
+        ui.send(P + b"\x1b[B")
+        ui.send(b"\x1b[B")  # repeat: no prefix needed
+        self.assertTrue(server.wait_for(lambda: self.sizes(server) == {
+            "manager_omp": (14, 118), "worker_omp": (14, 118), "host_shell": (9, 118)}))
         self.assertEqual([], server.received("input"))
         ui.send(P + b"z")
         self.assertTrue(server.wait_for(lambda: self.sizes(server, 1) == {"manager_omp": (25, 118)}))
-        self.assertTrue(ui.until(lambda: "WORKER OMP" not in ui.text() and "[ZOOM]" in ui.text()), ui.text())
+        self.assertTrue(ui.until(lambda: "HOST SHELL" not in ui.text() and "[ZOOM]" in ui.text()), ui.text())
         self.assertTrue(server.wait_for(lambda: (server.root / "ui-layout.json").exists()
                                         and self.layout_file(server)["zoom"] is True))
         ui.send(P + b"=")
         self.assertTrue(ui.until(lambda: "WORKER OMP" in ui.text() and "[ZOOM]" not in ui.text()), ui.text())
-        self.assertTrue(server.wait_for(lambda: self.sizes(server, 2) == {  # host shell kept its size all along
-            "manager_omp": (12, 58), "worker_omp": (12, 58)}))
+        self.assertTrue(server.wait_for(lambda: self.sizes(server) == {
+            "manager_omp": (12, 118), "worker_omp": (12, 118), "host_shell": (11, 118)}))
         self.assertTrue(server.wait_for(lambda: self.layout_file(server) == {
             "version": 1, "col_ratio": None, "row_ratio": None, "zoom": False}))
         ui.send(P + b"q")
@@ -636,16 +645,16 @@ class ProductLayoutPtyTests(unittest.TestCase):
         server, ui = self.start(stored)
         self.assertTrue(server.wait_for(lambda: len(server.received("resize")) >= 3))
         sent = {(f.header["pane"], f.header["rows"], f.header["cols"]) for f in server.received("resize")}
-        for want in (("manager_omp", 14, 28), ("worker_omp", 14, 88), ("host_shell", 9, 118)):
+        for want in (("manager_omp", 14, 118), ("worker_omp", 14, 118), ("host_shell", 9, 118)):
             self.assertIn(want, sent)
-        self.assertTrue(ui.until(lambda: ui.screen.display[2].find("WORKER OMP") in range(29, 34)), ui.text())
+        self.assertTrue(ui.until(lambda: "WORKER OMP" in ui.screen.display[2]), ui.text())
         ui.send(P + b"q")
         self.assertEqual(0, ui.wait_exit())
 
     def test_stored_zoom_survives_a_restart(self):
         stored = json.dumps({"version": 1, "col_ratio": None, "row_ratio": None, "zoom": True}).encode()
         server, ui = self.start(stored)
-        self.assertTrue(ui.until(lambda: "[ZOOM]" in ui.text() and "WORKER OMP" not in ui.text()), ui.text())
+        self.assertTrue(ui.until(lambda: "[ZOOM]" in ui.text() and "HOST SHELL" not in ui.text()), ui.text())
         sizes = lambda: [(f.header["pane"], f.header["rows"], f.header["cols"]) for f in server.received("resize")]
         self.assertTrue(server.wait_for(lambda: ("manager_omp", 25, 118) in sizes()), sizes())
         self.assertIn(("manager_omp", 25, 118), sizes())
@@ -659,7 +668,7 @@ class ProductLayoutPtyTests(unittest.TestCase):
                 server, ui = self.start(raw)
                 self.assertTrue(server.wait_for(lambda: len(server.received("resize")) >= 3))
                 sent = {(f.header["pane"], f.header["rows"], f.header["cols"]) for f in server.received("resize")}
-                self.assertIn(("manager_omp", 12, 58), sent)
+                self.assertIn(("manager_omp", 12, 118), sent)
                 self.assertIn(("host_shell", 11, 118), sent)
                 self.assertNotIn("Traceback", ui.text())
                 ui.send(P + b"q")
@@ -715,12 +724,11 @@ class OuterTerminalMouseTests(unittest.TestCase):
         self.assertTrue(self.outer(ui).sgr)
         self.wheel_scrolls_host(ui)
         server.frames.clear()
-        # vertical divider (manager | worker), then the host divider, each dragged through the outer terminal
-        for press, moves in (((60, 8), ((45, 8), (41, 8))), ((10, self.host_row(ui)), ((10, 16), (10, 14)))):
-            self.assertTrue(self.act(ui, 0, *press))
-            for x, y in moves:
-                self.assertTrue(self.act(ui, 32, x, y), "motion while pressed is not reported")
-            self.assertTrue(self.act(ui, 0, *moves[-1], release=True))
+        # Drag the agent/host divider through the outer terminal in both directions.
+        for row in (18, 14):
+            self.assertTrue(self.act(ui, 0, 10, self.host_row(ui)))
+            self.assertTrue(self.act(ui, 32, 10, row))
+            self.assertTrue(self.act(ui, 0, 10, row, release=True))
             self.assertTrue(server.wait_for(lambda: server.received("resize")), "the drag did not resize")
             server.frames.clear()
             ui.drain(0.3)
@@ -773,7 +781,7 @@ class ImeNeutralPrefixTests(unittest.TestCase):
     def test_ctrl_alias_zoom_then_ctrl_q_detach_in_one_held_sequence(self):
         server, ui = self.start()
         ui.send(P + b"\x1a")  # Ctrl-] Ctrl-z
-        self.assertTrue(ui.until(lambda: "[ZOOM]" in ui.text() and "WORKER OMP" not in ui.text()), ui.text())
+        self.assertTrue(ui.until(lambda: "[ZOOM]" in ui.text() and "HOST SHELL" not in ui.text()), ui.text())
         ui.send(P + b"\x1a")
         self.assertTrue(ui.until(lambda: "[ZOOM]" not in ui.text() and "WORKER OMP" in ui.text()), ui.text())
         self.assertEqual([], server.received("input"))
@@ -803,14 +811,14 @@ class ImeNeutralPrefixTests(unittest.TestCase):
     def test_menu_arrows_enter_digits_and_esc(self):
         server, ui = self.start()
         ui.send(P + b" ")
-        needles = ("Ctrl-q", "Ctrl-z", "1/2/3", "Esc")
+        needles = ("Ctrl-q", "Ctrl-z", "분류", "Esc")
         # the menu box arrives in more than one PTY read: wait for everything asserted below
-        self.assertTrue(ui.until(lambda: "명령 메뉴" in ui.text() and "> 1" in ui.text()
+        self.assertTrue(ui.until(lambda: "명령 메뉴" in ui.text() and "▶ 1" in ui.text()
                                  and all(needle in ui.text() for needle in needles)), ui.text())
         for needle in needles:
             self.assertIn(needle, ui.text())
         ui.send(b"\x1b[B")  # down -> item 2 (zoom)
-        self.assertTrue(ui.until(lambda: "> 2" in ui.text()), ui.text())
+        self.assertTrue(ui.until(lambda: "▶ 2" in ui.text()), ui.text())
         ui.send(b"hello\x03")  # nothing reaches a pane while the menu is open
         ui.drain(0.3)
         self.assertEqual([], server.received("input"))
@@ -855,7 +863,7 @@ class ImeNeutralPrefixTests(unittest.TestCase):
         server, ui = self.start()
         ui.send(P)
         self.assertTrue(ui.until(lambda: "Space 메뉴" in ui.text() and "Ctrl+q" in ui.text()), ui.text())
-        ui.send(b"?")
+        ui.send(b"\x1bOP")
         self.assertTrue(ui.until(lambda: "Ctrl-t" in ui.text() and "prefix Space" in ui.text()), ui.text())
         ui.send(b" ")
         ui.send(P + b"\x11")
@@ -1099,12 +1107,12 @@ def _session_members(sid, comm=None):
 
 
 class KillRestartHostShellPtyTests(RealBackendCase):
-    """C-D63 on a real backend: Ctrl-] k then k kills the host shell and its jobs; Enter starts a fresh shell."""
+    """C-D63 on a real backend: Ctrl-] Ctrl-k then k kills the host shell and its jobs; Enter starts a fresh shell."""
 
     def test_ctrl_bracket_k_confirm_kills_shell_and_jobs_and_enter_starts_a_fresh_shell(self):
         import re
         ui = self.ui
-        self.assertTrue(ui.until(lambda: "HOST SHELL" in ui.text()), ui.text())
+        self.assertTrue(ui.until(lambda: "[1 Host 준비]" in ui.text()), ui.text())
         ui.send(P + b"3")  # focus the host shell
         ui.send(b"echo SHPID=$$\r")
         self.assertTrue(ui.until(lambda: re.search(r"SHPID=\d+", ui.text())), ui.text())
@@ -1129,18 +1137,18 @@ class KillRestartHostShellPtyTests(RealBackendCase):
         ui.send(b"sleep 1000\r")  # ... and a foreground one
         self.assertTrue(ui.until(lambda: len(_session_members(shell, "sleep")) == 2), _session_members(shell))
         sleeps.extend(_session_members(shell, "sleep"))
-        ui.send(P + b"k")
+        ui.send(P + b"K")
         self.assertTrue(ui.until(lambda: "강제 종료합니다" in ui.text() and "k: 종료" in ui.text()), ui.text())
         self.assertTrue(all(_alive(pid) for pid in sleeps + [shell]), "the confirmation alone kills nothing")
         ui.send(b"k")
-        self.assertTrue(ui.until(lambda: "host terminal 종료됨" in ui.text() and "exited" in ui.text()), ui.text())
+        self.assertTrue(ui.until(lambda: "host terminal 종료됨" in ui.text() and "[1 Host 종료]" in ui.text()), ui.text())
         self.assertNotIn("강제 종료합니다", ui.text())
         self.assertTrue(ui.until(lambda: not any(_alive(pid) for pid in sleeps + [shell]), 10), [_alive(p) for p in sleeps])
         self.assertEqual([], _session_members(shell))
         ui.send(b"typed")  # nothing reaches the exited pane
         self.assertTrue(ui.until(lambda: "Enter로 새 shell" in ui.text()), ui.text())
         ui.send(b"\r")  # Enter: a fresh shell
-        self.assertTrue(ui.until(lambda: "host terminal 종료됨" not in ui.text() and "HOST SHELL" in ui.text()), ui.text())
+        self.assertTrue(ui.until(lambda: "host terminal 종료됨" not in ui.text() and "[1 Host 준비]" in ui.text()), ui.text())
         # the restart is complete only when "다시 시작 중…" is gone and the new shell has drawn its own prompt (the one
         # recorded at init, as the first shell had it) alone on its line
         # (input sent while it is still starting is not delivered to the new shell)

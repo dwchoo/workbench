@@ -13,15 +13,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import pyte  # noqa: E402
+from independent_support_cw06 import AGENT_STUB_HEADER  # noqa: E402
 from test_product_pty import P, SRC, UiProcess  # noqa: E402
 
-STUB = '''#!/usr/bin/env python3
-import os, sys, tty
-if "--version" in sys.argv:
-    print("omp/18.2.10"); sys.exit(0)
-role = os.environ.get("WORKBENCH_G3_ROLE", "?")
+STUB = AGENT_STUB_HEADER + '''role = os.environ.get("WORKBENCH_G3_ROLE", "?")
 tty.setraw(0)
-sys.stdout.write(f"STUB-OMP {role} ready\\r\\n> "); sys.stdout.flush()
+sys.stdout.write(f"STUB {role} ready\\r\\n> "); sys.stdout.flush()
 while True:
     data = os.read(0, 4096)
     if not data:
@@ -40,11 +37,10 @@ class EntrypointSmoke(unittest.TestCase):
         self.omp = self.root / "omp"
         self.omp.write_text(STUB)
         self.omp.chmod(0o755)
+        self.env = dict(ENV, HOME=str(self.root), WORKBENCH_PI=str(self.omp), OPENAI_API_KEY="fixture-only")
         self.data = self.root / "d"
-        # Hub/registry state stays in the temp root, never under the real ~/.local/state. HOME stays
-        # real: `start --omp` reads $HOME/.omp/agent/agent.db.
         (self.root / "state").mkdir(mode=0o700)
-        self.env = dict(ENV, XDG_STATE_HOME=str(self.root / "state"))
+        self.env.update(XDG_STATE_HOME=str(self.root / "state"))
         self.addCleanup(self.stop_backend)
 
     def cli(self, *args, timeout=60):
@@ -93,16 +89,18 @@ class EntrypointSmoke(unittest.TestCase):
     def test_product_ui_attach_detach_reattach(self):
         # backend stays in `starting` (stub OMP never loads the bridge); the UI attaches regardless.
         started = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach",
-                           "--timeout", "3")
+                           "--timeout", "20")
         self.assertIn("starting backend", started.stdout)
         self.wait_backend_reachable()
         first = self.attach()
-        self.assertTrue(first.until(lambda: "STUB-OMP manager ready" in first.text()
-                                    and "STUB-OMP worker ready" in first.text()), first.text())
+        self.assertTrue(first.until(lambda: "STUB manager ready" in first.text()
+                                    and "HOST SHELL" in first.text()), first.text())
         self.assertIn("focus: MANAGER OMP", first.text())
         first.send(b"/help\r")
         self.assertTrue(first.until(lambda: "manager got b'/help\\r'" in first.text()), first.text())
-        first.send(P + b"2" + "한글".encode())
+        first.send(P + b"2")
+        self.assertTrue(first.until(lambda: "STUB worker ready" in first.text()), first.text())
+        first.send("한글".encode())
         self.assertTrue(first.until(lambda: "worker got" in first.text()), first.text())
         first.send(P + b"q")
         self.assertEqual(0, first.wait_exit())
@@ -110,6 +108,8 @@ class EntrypointSmoke(unittest.TestCase):
         status = self.cli("status", "--data-dir", str(self.data), "--json")
         self.assertEqual(0, status.returncode, "backend must survive UI detach")
         second = self.attach()
+        self.assertTrue(second.until(lambda: "worker got" in second.text()), second.text())
+        second.send(P + b"1")
         self.assertTrue(second.until(lambda: "manager got b'/help" in second.text()), second.text())
         self.assertEqual(1, second.text().count("manager got b'/help"))  # replay, no duplicate delivery
         second.send(P + b"q")

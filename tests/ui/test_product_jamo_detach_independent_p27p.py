@@ -32,7 +32,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from independent_support_cw06 import SRC, RecordingSender, ScriptedServer, UiPty, modes_restored, snap  # noqa: E402
+from independent_support_cw06 import AGENT_STUB_HEADER, SRC, RecordingSender, ScriptedServer, UiPty, modes_restored, snap  # noqa: E402
 from workbench.contracts import ui_v1  # noqa: E402
 from workbench.contracts.v1 import DisplayChunk, PaneId  # noqa: E402
 from workbench.ui.product.input import PARTIAL_HOLD_SECONDS, PREFIX  # noqa: E402
@@ -296,7 +296,7 @@ class JamoScrollModeTests(unittest.TestCase):
 class DetachKeyTests(unittest.TestCase):
     NEW = {"prefix q": P + b"q", "prefix Q": P + b"Q", "prefix Ctrl-q": P + b"\x11", "prefix ㅂ Space": P + "ㅂ ".encode(),
            "prefix ㅂ Enter": P + "ㅂ\r".encode(), "prefix ㅃ Space": P + "ㅃ ".encode(), "menu 0": P + b" 0",
-           "menu Up Enter": P + b" \x1b[A\r", "menu Down x9 Enter": P + b" " + b"\x1b[B" * 9 + b"\r"}
+           "menu Up Enter": P + b" " + b"\x1b[A" * 18 + b"\r", "menu Down x9 Enter": P + b" " + b"\x1b[B" * 9 + b"\r"}
     OLD = {"prefix d": P + b"d", "prefix D": P + b"D", "prefix Ctrl-d": P + CD, "prefix ㅇ Space": P + "ㅇ ".encode(),
            "prefix ㅇ Enter": P + "ㅇ\r".encode(), "prefix ㅇ alone": P + "ㅇ".encode()}
 
@@ -473,8 +473,8 @@ class CtrlDGuardTests(unittest.TestCase):
         self.assertNotIn(CD, s.payloads("input"))
 
     def test_focus_change_by_key_mouse_and_backend_cancels(self):
-        wx, wy = cell(PaneId.WORKER_OMP)
-        mx, my = cell(PaneId.MANAGER_OMP)
+        wx, wy = next((x + 2, 3) for pane, x, _, _ in self.omp()[0].agent_tabs() if pane is PaneId.WORKER_OMP)
+        mx, my = 5, 3
         actions = {
             "prefix 2 then click back": lambda m, t: (feed(m, P + b"2", t), feed(m, sgr(0, mx, my), t + 0.1),
                                                       feed(m, sgr(0, mx, my, True), t + 0.15)),
@@ -492,7 +492,7 @@ class CtrlDGuardTests(unittest.TestCase):
         actions = {
             "paste": lambda m, t: feed(m, b"\x1b[200~p\x1b[201~", t),
             "menu open + Esc": lambda m, t: (feed(m, P + b" ", t), feed(m, b"\x1b", t + 0.1)),
-            "help open + key": lambda m, t: (feed(m, P + b"?", t), feed(m, b"x", t + 0.1)),
+            "help open + key": lambda m, t: (feed(m, P + b"\x1bOP", t), feed(m, b"x", t + 0.1)),
             "scroll mode + q": lambda m, t: (feed(m, P + b"[", t), feed(m, b"q", t + 0.1)),
             "Shift+PgUp": lambda m, t: feed(m, b"\x1b[5;2~", t),
             "prefix Ctrl-d (old detach)": lambda m, t: feed(m, P + CD, t),
@@ -516,7 +516,7 @@ class CtrlDGuardTests(unittest.TestCase):
     def test_held_on_one_omp_pane_is_not_confirmed_on_the_other(self):
         m, s, t = self.omp()
         feed(m, CD, t)
-        wx, wy = cell(PaneId.WORKER_OMP)
+        wx, wy = next((x + 2, 3) for pane, x, _, _ in m.agent_tabs() if pane is PaneId.WORKER_OMP)
         feed(m, sgr(0, wx, wy), t + 0.1)
         feed(m, sgr(0, wx, wy, True), t + 0.15)
         self.assertIs(m.focus, PaneId.WORKER_OMP)
@@ -620,24 +620,10 @@ class CtrlDGuardTests(unittest.TestCase):
 
 
 # ======================================================================================================================
-STUB = '''#!/usr/bin/env python3
-import json, os, sys, tty
-if "auth" in sys.argv and "check" in sys.argv:
-    sys.exit(0)
-if os.environ.get("WORKBENCH_PI_ISOLATION_PROBE") == "1":
-    print(json.dumps({"type":"workbench_pi_isolation", "tools":[
-        "to_manager", "terminal", "workbench_records", "workbench_logs"], "contextFiles":[]}), flush=True)
-    for line in sys.stdin:
-        request = json.loads(line)
-        data = {"commands":[{"source":"skill", "name":"skill:to-manager"}]} if request["type"] == "get_commands" else {}
-        print(json.dumps({"type":"response","id":request["id"],"success":True,"data":data}), flush=True)
-    sys.exit(0)
-if "--version" in sys.argv:
-    print("omp/18.2.10"); sys.exit(0)
-role = os.environ.get("WORKBENCH_G3_ROLE", "?")
+STUB = AGENT_STUB_HEADER + '''role = os.environ.get("WORKBENCH_G3_ROLE", "?")
 log = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "read-" + role + ".bin"), "ab", buffering=0)
 tty.setraw(0)
-sys.stdout.write(f"STUB-OMP {role} ready\\r\\n> "); sys.stdout.flush()
+sys.stdout.write(f"STUB {role} ready\\r\\n> "); sys.stdout.flush()
 while True:
     data = os.read(0, 4096)
     if not data:
@@ -645,7 +631,7 @@ while True:
     log.write(data)
     sys.stdout.write(f"[{role} got {data!r}]\\r\\n> "); sys.stdout.flush()
     if b"\\x04" in data:  # like OMP: Ctrl-d ends the program
-        sys.stdout.write(f"STUB-OMP {role} exit on ctrl-d\\r\\n"); sys.stdout.flush()
+        sys.stdout.write(f"STUB {role} exit on ctrl-d\\r\\n"); sys.stdout.flush()
         sys.exit(0)
 '''
 MAIN = "import sys; from workbench.backend.cli import main; raise SystemExit(main(sys.argv[1:]))"
@@ -741,8 +727,10 @@ class RealLoopTests(unittest.TestCase):
         os.close(slave)
         ui.fd, ui.output = master, bytearray()
         self.addCleanup(ui.close)
-        self.assertTrue(ui.wait_for(lambda: "STUB-OMP manager ready" in ui.screen_text()
-                                    and "STUB-OMP worker ready" in ui.screen_text(), 40), ui.screen_text())
+        self.assertTrue(ui.wait_text("STUB manager ready", 30), ui.screen_text())
+        for tab, role in ((b"2", "worker"), (b"1", "manager")):
+            ui.send(bytes([PREFIX]) + tab)
+            self.assertTrue(ui.wait_for(lambda: f"STUB {role} ready" in ui.screen_text(), 30), ui.screen_text())
         ui.send(b"a")
         self.assertTrue(ui.wait_for(lambda: self.read_log("manager") == b"a", 10), self.read_log("manager"))
         # 1. a single Ctrl-d: held, notice on screen, the OMP process never reads it

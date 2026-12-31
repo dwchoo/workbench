@@ -50,7 +50,7 @@ OPEN_FORMS = {"prefix_x": P + b"x", "prefix_ctrl_x": P + b"\x18", "prefix_jamo":
               "prefix_jamo_space": P + JAMO_X + b" "}
 CONFIRM_FORMS = {"x": b"x", "ctrl_x": b"\x18", "jamo": JAMO_X, "jamo_space": JAMO_X + b" ",
                  "prefix_x": P + b"x", "prefix_ctrl_x": P + b"\x18", "prefix_jamo": P + JAMO_X}
-CANCEL_FORMS = {"esc": b"\x1b", "enter": b"\r", "lf": b"\n", "y": b"y", "j": b"j", "space": b" ", "ctrl_c": b"\x03",
+CANCEL_FORMS = {"prefix_nav": P + b"k", "prefix_jamo": P + JAMO_K, "esc": b"\x1b", "enter": b"\r", "lf": b"\n", "y": b"y", "j": b"j", "space": b" ", "ctrl_c": b"\x03",
                 "digit": b"1", "q": b"q", "tab": b"\t", "up": b"\x1b[A", "backspace": b"\x7f",
                 "hangul_syllable": "한".encode(), "syllable_starting_with_tieut": "택".encode(),
                 "other_jamo": "ㅇ".encode(), "alt_x": b"\x1bx", "k": b"k", "ctrl_k": b"\x0b", "p": b"p",
@@ -265,7 +265,7 @@ class ConfirmTests(unittest.TestCase):
                 t = feed(m, P + b"x")
                 feed(m, stop_modal_key, t)
                 self.assertEqual(stops(s) + s.of("kill_pane") + s.of("pause") + s.of("resume"), [])
-        for opener in (P + b"k", P + b"\x0b", P + b"p", P + b"\x10"):
+        for opener in (P + b"K", P + b"\x0b", P + b"p", P + b"\x10"):
             for confirm_key in (b"x", b"\x18", JAMO_X):
                 with self.subTest(opener=opener, confirm_key=confirm_key):
                     m, s = make()

@@ -90,8 +90,11 @@ through ``HandoffService.handle`` (which answers at once): this call may wait.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from workbench.backend.host_control import HostAccess
 from hashlib import sha256
+import inspect
 import json
 import os
 from pathlib import Path
@@ -157,8 +160,8 @@ CHECK_INSTRUCTION = ("Workbench check (automatic, every 60 s while your terminal
                      "reports. An automatic check is not a request for a report or acknowledgement. "
                      "End your turn with one short local text line (never an empty reply). The completion notice "
                      "follows when the command exits.")
-DONE_INSTRUCTION = ("Workbench notice: your terminal command ended. Read the result (the full output is in "
-                    "log_path) and continue your work.")
+DONE_INSTRUCTION = ("Workbench notice: command ended. Continue the task using the result and terminal observe:true for in-memory "
+                    "output. Report gaps; read archived logs only on explicit user request.")
 MANAGER_DONE_INSTRUCTION = ("Workbench notice (information): a terminal command the previous worker OMP session started "
                             "has ended; the current worker session has not received the Task yet. It is listed in "
                             "workbench_status (commands_run) and in the Task re-sent with your next follow-up. Do not "
@@ -184,7 +187,7 @@ START_FAILED_DETAIL = "The command was not started; the host terminal is the use
 START_FAILED_UNCONFIRMED = ("The command was not started, and Workbench could not confirm that the host terminal is "
                             "back at the user's prompt (input owner {owner}, mode {mode}). Do not retry: report "
                             "blocked to the manager with to_manager. The user can take the host terminal back "
-                            "(prefix t, then c); if that does not work, force-kill it (prefix k) and press Enter for "
+                            "(prefix t, then c); if that does not work, force-kill it (prefix Ctrl-k) and press Enter for "
                             "a new shell.")
 _UNKNOWN_SHELL = "/usr/bin/bash"  # sizing only, when the port does not name its shell
 _SIZING_ID = str(uuid4())  # a request id has this length
@@ -382,6 +385,12 @@ class _Command:
     key: dict[str, Any]
     task_id: str | None
     log_path: Path
+    access: HostAccess | None = None
+
+    @property
+    def owner(self) -> str:
+        return self.key.get("role", "worker")
+
     cwd: str = ""  # the parent shell's directory the child inherits (observed at the submit)
     started_at: str = ""
     started: float = 0.0
@@ -454,6 +463,8 @@ class _Command:
             data, self.echo = (data[n:] if n == len(self.echo) else data), b""
         if not data:
             return
+        if self.owner == "worker" and self.port is not None and hasattr(self.port, "observe_worker_output"):
+            self.port.observe_worker_output(self.command_id, data)
         self.recent.extend(data)
         if len(self.recent) > 4 * TAIL_BYTES:
             del self.recent[:-4 * TAIL_BYTES]
@@ -545,7 +556,7 @@ class TerminalService:
                  log_root: str | Path,
                  automation: Callable[[], Mapping[str, Any]],
                  paused: Callable[[], bool] = lambda: False,
-                 hold: Callable[[], str | None] = lambda: None,
+                 hold: Callable[[ActorRole], str | None] | Callable[[], str | None] = lambda _role: None,
                  activity: Callable[[], str | None] = lambda: None,
                  sensitive_values: Callable[[], Iterable[str]] = lambda: (),
                  active_task: Callable[[], Any] = lambda: None,
@@ -585,7 +596,15 @@ class TerminalService:
         self._segmented_raw_port_factory = segmented_raw_port_factory
         self._automation = automation
         self._paused = paused
-        self._hold = hold  # CW-19 (C-D71 (3)/(4), C-AC-28): no new worker command while held
+        # Adapt legacy zero-argument holds once. A callback failure must never trigger a retry.
+        try:
+            inspect.signature(hold).bind(ActorRole.WORKER)
+        except TypeError:
+            self._hold = lambda _role: hold()
+        except ValueError:  # opaque callable: require the role-aware contract
+            self._hold = hold
+        else:
+            self._hold = hold
         self._activity = activity
         self._sensitive_values = sensitive_values
         self._active_task = active_task
@@ -731,7 +750,7 @@ class TerminalService:
             if command is None or command.task_id != task_id or command.done.is_set():
                 return []
             stopping = self._stop_surface(command)
-            return [{"command_id": command.command_id, "kind": "terminal", "owner": "worker",
+            return [{"command_id": command.command_id, "kind": "terminal", "owner": command.owner,
                      "state": stopping["state"] if stopping else "running", "started_at": command.started_at,
                      "log_path": str(command.log_path), "stop": stopping["stop"] if stopping else None}]
 
@@ -744,7 +763,7 @@ class TerminalService:
             if command is None or command.done.is_set():
                 return None
             stopping = self._stop_surface(command)
-            return {"command_id": command.command_id, "owner": "worker",
+            return {"command_id": command.command_id, "owner": command.owner,
                     "label": shown_command(command.command, HOST_COMMAND_LABEL),
                     "state": stopping["state"] if stopping else "running"}
 
@@ -764,14 +783,15 @@ class TerminalService:
                         else result.get("status") or "unknown",
                         "exit_code": result.get("exit_code"), "signal": result.get("signal"),
                         "started_at": command.started_at, "duration_seconds": result.get("duration_seconds"),
-                        "log_path": str(command.log_path), "task_id": command.task_id, "owner": "worker",
+                        "log_path": str(command.log_path), "task_id": command.task_id, "owner": command.owner,
                         **command.raw_fields()}
                 if stopping:
                     last["stop"] = stopping["stop"]
         return {"running": running, "notice_pending": pending, "operated_by": self.host_operator(), "last": last}
 
     # -- requests ---------------------------------------------------------------------
-    def handle(self, role: ActorRole | str, request: Mapping[str, Any]) -> dict[str, Any]:
+    def handle(self, role: ActorRole | str, request: Mapping[str, Any], *,
+               host_access: HostAccess | bool | None = None) -> dict[str, Any]:
         """Decide and (if allowed) run one ``terminal`` call; waits at most its timeout; never raises."""
         parsed = HandoffService._parse(role, request)
         if isinstance(parsed, dict):
@@ -786,7 +806,7 @@ class TerminalService:
                 return {"status": "outcome_unknown", "reason": "duplicate_in_flight"}
             self._inflight.add(key)
         try:
-            result = self._handle(parsed, key_dict, key)
+            result = self._handle(parsed, key_dict, key, host_access)
         except Exception as exc:  # the command may have started: its outcome is not known here
             result = {"status": "outcome_unknown", "reason": f"backend_error:{type(exc).__name__}"}
         with self._lock:
@@ -800,14 +820,19 @@ class TerminalService:
         self._journal({"type": "terminal_result", "key": key_dict, "result": _journal_result(result)})
         return dict(result)
 
-    def _handle(self, parsed: Any, key_dict: dict[str, Any], key: tuple) -> dict[str, Any]:
+    def _handle(self, parsed: Any, key_dict: dict[str, Any], key: tuple,
+                host_access: HostAccess | bool | None = None) -> dict[str, Any]:
         if parsed.tool != TERMINAL_TOOL:
             self._journal({"type": "terminal_request", "key": key_dict, "redacted": "unknown_tool"})
             return rejected("unknown_tool")
-        if parsed.role is not ActorRole.WORKER:
+        if parsed.role is not ActorRole.WORKER and not host_access:
             self._journal({"type": "terminal_request", "key": key_dict, "redacted": "tool_not_allowed_for_role"})
             return rejected("tool_not_allowed_for_role")
         args = parsed.args
+        access = host_access if isinstance(host_access, HostAccess) else None
+        if isinstance(args, dict) and host_access:
+            args = {k: v for k, v in args.items() if k not in ("epoch", "observe", "cursor", "commands")
+                    or k != "epoch" and v not in (None, "", [], False)}
         errors = validate_terminal_arguments(args)
         if errors:
             self._journal({"type": "terminal_request", "key": key_dict, "redacted": "invalid_arguments",
@@ -819,6 +844,10 @@ class TerminalService:
         command = args.get("command")
         if isinstance(command, str) and not command.strip():
             command = None  # strict schema: a blank optional field means "not used" (D1)
+        if command is not None and host_access and access is None:
+            return rejected("host_authority_required")
+        if command is not None and access and access.role != parsed.role.value:
+            return rejected("host_role_changed")
         timeout = self._wait_seconds
         try:
             sensitive = tuple(self._sensitive_values())
@@ -832,6 +861,8 @@ class TerminalService:
             return rejected("environment_value", fields=findings,
                             detail="Never put environment variable values in a command; use $NAME references.")
         task = self._task_id()
+        if access and task != getattr(access.task, "task_id", None):
+            return rejected("host_task_changed")
         after = self._after_cancel() if task is None and command is not None else None
         request_record = {"type": "terminal_request", "key": key_dict, "request_id": parsed.request_id,
                           "command": command, "wait_seconds": timeout if command is not None else 0, "task_id": task}
@@ -849,7 +880,7 @@ class TerminalService:
         refused = self._not_in_task_commands(command, key_dict)
         if refused is not None:
             return refused
-        started = self._start(command, key_dict, task, key, after_cancel_of=after)
+        started = self._start(command, key_dict, task, key, access=access, after_cancel_of=after)
         if isinstance(started, dict):
             return started
         return self._await(started, deadline, key)
@@ -861,7 +892,7 @@ class TerminalService:
             return rejected("stop_unavailable")
         self._journal({"type": "terminal_request", "key": key_dict, "request_id": parsed.request_id,
                        "command": None, "stop": command_id, "task_id": self._task_id()})
-        return self._command_stop.stop("worker", command_id)
+        return self._command_stop.stop(parsed.role.value, command_id)
 
     def _not_in_task_commands(self, command: str, key_dict: dict[str, Any]) -> dict[str, Any] | None:
         """C-D69 (6)(b): while the worker's active Task lists commands, only those run (text as given; only
@@ -913,7 +944,7 @@ class TerminalService:
         ``terminal_done`` is sent afterwards).
         """
         command = self._current
-        if command is None:
+        if command is None or command.owner != key[0]:
             return self._refuse(key_dict, "rejected", "no_terminal_command",
                                 "No command was run; give a command to run one.")
         self._journal({"type": "terminal_fetch", "key": key_dict, "command_id": command.command_id})
@@ -988,7 +1019,7 @@ class TerminalService:
         parsed = HandoffService._parse(role, request)
         if isinstance(parsed, dict):
             return parsed
-        if parsed.role is not ActorRole.WORKER:
+        if parsed.role not in (ActorRole.WORKER, ActorRole.MANAGER):
             return rejected("tool_not_allowed_for_role")
         args = parsed.args
         original = args.get("tool_call_id") if isinstance(args, dict) else None
@@ -1003,7 +1034,7 @@ class TerminalService:
     def undelivered(self, role: ActorRole | str, request: Mapping[str, Any]) -> None:
         """The bridge server could not write this ``terminal`` call's result (p27-cd68-fix-01 P2-1)."""
         parsed = HandoffService._parse(role, request)
-        if isinstance(parsed, dict) or parsed.role is not ActorRole.WORKER:
+        if isinstance(parsed, dict) or parsed.role not in (ActorRole.WORKER, ActorRole.MANAGER):
             return
         self._mark_abandoned(parsed.key, "terminal_result_undelivered")
 
@@ -1014,7 +1045,7 @@ class TerminalService:
         dropped as abandoned, so checks resume and the completion notice is sent.
         """
         role_value = getattr(role, "value", role)
-        if role_value != ActorRole.WORKER.value:
+        if role_value not in (ActorRole.WORKER.value, ActorRole.MANAGER.value):
             return
         with self._lock:
             keys = [key for key, command in self._calls.items()
@@ -1035,7 +1066,7 @@ class TerminalService:
 
     def host_operator(self) -> str | None:
         """``worker`` while the worker's terminal command holds the host shell (smoke-01 P2), else None."""
-        return "worker" if self._gate.owner == "terminal" else None
+        return self._current.owner if self._gate.owner == "terminal" and self._current is not None else None
 
     def _mark_abandoned(self, key: tuple, kind: str) -> None:
         with self._lock:
@@ -1135,7 +1166,11 @@ class TerminalService:
             if current is not None and not current.done.is_set():
                 self._check_step(current, now, paused)
 
-    def _send(self, notice: Mapping[str, Any], notify: Callable[[Mapping[str, Any]], str] | None = None) -> str:
+    def _send(self, notice: Mapping[str, Any], notify: Callable[[Mapping[str, Any]], str] | None = None,
+              *, command: _Command | None = None) -> str:
+        if command and command.access:
+            notice = dict(notice, shell_id=command.access.shell_id, task_id=command.task_id,
+                          run_id=getattr(command.access.task, "run_id", None))
         try:
             outcome = (notify or self._notify)(notice)  # type: ignore[misc]
         except Exception:
@@ -1174,7 +1209,7 @@ class TerminalService:
                   "new_output": text, "new_output_truncated": truncated or dropped,
                   "log_path": str(command.log_path), "coalesced_count": coalesced,
                   "instruction": CHECK_INSTRUCTION, **command.raw_fields()}
-        outcome = self._send(notice)
+        outcome = self._send(notice, self._notify_manager if command.owner == "manager" else None, command=command)
         with self._lock:
             if outcome != "delivered" and outcome != "unknown":
                 command.put_back_since(data, dropped)
@@ -1203,24 +1238,24 @@ class TerminalService:
             command.notice = "sending"
         result = command.result or {}
         target = self._target(command)
-        if target == "manager":  # p27-cd70-02 Q3: the worker session that started it is gone
+        if target == "manager" and command.owner == "worker":  # p27-cd70-02 Q3: the worker session that started it is gone
             notice = {"notice_id": command.notice_id, "type": "worker_terminal_done", "command_id": command.command_id,
                       "command": shown_command(command.command), "task_id": command.task_id,
                       "status": result.get("status"), "exit_code": result.get("exit_code"),
                       "signal": result.get("signal"), "log_path": str(command.log_path),
                       "duration_seconds": result.get("duration_seconds"), "instruction": MANAGER_DONE_INSTRUCTION,
                       **command.raw_fields(), **{key: result[key] for key in STOP_MARKS if key in result}}
-            outcome = self._send(notice, self._notify_manager)
+            outcome = self._send(notice, self._notify_manager, command=command)
         else:
             notice = {"notice_id": command.notice_id, "type": "terminal_done", "command_id": command.command_id,
                       "command": command.command, "cwd": command.cwd, "task_id": command.task_id,
                       "status": result.get("status"), "exit_code": result.get("exit_code"),
                       "signal": result.get("signal"), "reason": result.get("reason"), **command.tail(),
                       "log_path": str(command.log_path), "duration_seconds": result.get("duration_seconds"),
-                      "instruction": DONE_INSTRUCTION if command.segmented_raw_port is None else
-                      "Workbench notice: command ended. log_path is a source descriptor; use read_command for retained ranges.",
+                      "instruction": DONE_INSTRUCTION,
                       **command.raw_fields(), **{key: result[key] for key in STOP_MARKS if key in result}}
-            outcome = self._send(notice)
+            outcome = self._send(notice, self._notify_manager if command.owner == "manager" else None,
+                                 command=command)
         with self._lock:
             if outcome in ("deferred", "not_connected", "paused"):
                 command.notice = "pending"
@@ -1238,6 +1273,8 @@ class TerminalService:
 
     def _target(self, command: _Command) -> str:
         """``worker`` (as before) or ``manager`` for a command of a previous worker session (p27-cd70-02 Q3)."""
+        if command.owner == "manager":
+            return "manager"
         if self._done_target is None or self._notify_manager is None:
             return "worker"
         try:
@@ -1249,7 +1286,8 @@ class TerminalService:
 
     # -- starting a command -------------------------------------------------------------
     def _start(self, text: str, key_dict: dict[str, Any], task: str | None,
-               key: tuple = (), *, after_cancel_of: str | None = None) -> _Command | dict[str, Any]:
+               key: tuple = (), *, access: HostAccess | None = None,
+                        after_cancel_of: str | None = None) -> _Command | dict[str, Any]:
         with self._lock:
             current = self._current
             if self._starting or (current is not None and not current.done.is_set()):
@@ -1261,7 +1299,7 @@ class TerminalService:
                                     **extra)
             self._starting = True
         try:
-            return self._start_unlocked(text, key_dict, task, key, after_cancel_of=after_cancel_of)
+            return self._start_unlocked(text, key_dict, task, key, access=access, after_cancel_of=after_cancel_of)
         finally:
             with self._lock:
                 self._starting = False
@@ -1272,21 +1310,22 @@ class TerminalService:
         except Exception:
             return True  # an unknown pause state holds
 
-    def _held_now(self) -> str | None:
+    def _held_now(self, role: str) -> str | None:
         try:
-            reason = self._hold()
+            reason = self._hold(ActorRole(role))
         except Exception:
             return "hold_unknown"
         return reason if isinstance(reason, str) and reason else None
 
     def _start_unlocked(self, text: str, key_dict: dict[str, Any], task: str | None,
-                        key: tuple = (), *, after_cancel_of: str | None = None) -> _Command | dict[str, Any]:
+                        key: tuple = (), *, access: HostAccess | None = None,
+                        after_cancel_of: str | None = None) -> _Command | dict[str, Any]:
         if self._abandoned_now(key):  # P3-4: the bridge already answered this call: nothing is typed
             self._journal({"type": "terminal_aborted", "key": key_dict, "stage": "before_start"})
             return {"status": "aborted", "reason": "call_abandoned", "detail": ABORTED_DETAIL}
         if self._paused_now():
             return self._refuse(key_dict, "paused", "paused", PAUSED_DETAIL)
-        hold = self._held_now()
+        hold = self._held_now(key_dict.get("role", "worker"))
         if hold is not None:
             return self._refuse(key_dict, "held", hold, HELD_DETAIL)
         busy = self._gate.acquire("terminal", self._activity)
@@ -1318,6 +1357,7 @@ class TerminalService:
             if isinstance(command, dict):
                 port.release_hold(HOLD_REASON)
                 return command
+            command.access = access
             command.after_cancel_of = after_cancel_of
             try:
                 self._dispatch(port, command, key)
@@ -1348,7 +1388,7 @@ class TerminalService:
         if self._paused_now():  # a pause between the first check and the hold: nothing typed
             port.release_hold(HOLD_REASON)
             return self._refuse(key_dict, "paused", "paused", PAUSED_DETAIL)
-        hold = self._held_now()
+        hold = self._held_now(key_dict.get("role", "worker"))
         if hold is not None:
             port.release_hold(HOLD_REASON)
             return self._refuse(key_dict, "held", hold, HELD_DETAIL)
@@ -1388,7 +1428,7 @@ class TerminalService:
         # registered before the start is journaled: a stop asked for an id the journal already shows started
         # must find it here, or it would read as a previous backend's command
         self._register_stop_target(command, port)
-        started = {"type": "terminal_started", "command_id": command.command_id, "key": key_dict,
+        started = {"type": "terminal_started", "owner": command.owner, "command_id": command.command_id, "key": key_dict,
                    "task_id": task, "command": command.command, "cwd": command.cwd,
                    "started_at": command.started_at, "log_path": str(command.log_path),
                    **command.raw_fields()}
@@ -1574,10 +1614,17 @@ class TerminalService:
         command.cwd = where
         if self._abandoned_now(key):
             raise _CallAbandoned
-        command.handoff_typed = True
-        port.send_user(b"wb-handoff\n")
+        access = command.access
+        with access.transmission(port) if access else nullcontext():
+            command.handoff_typed = True
+            port.send_user(b"wb-handoff\n")
         deadline = time.monotonic() + PREPARE_WAIT
-        while time.monotonic() < deadline and port.poll(0.02)["parent_mode"] != "control_wait":
+        while True:
+            state = port.poll(0.02)
+            if time.monotonic() >= deadline:
+                raise RuntimeError("host shell control wait timed out; no command sent")
+            if state["parent_mode"] == "control_wait":
+                break
             port.display_bytes()
         port.claim_manager()
         port.display_bytes()
@@ -1590,7 +1637,7 @@ class TerminalService:
             "approvalHash": approval, "phase": "accepted"}}
         if self._paused_now():
             raise RuntimeError("paused before the command was sent")
-        if self._held_now() is not None:
+        if self._held_now(command.owner) is not None:
             raise RuntimeError("held before the command was sent")
         if port.cwd() != command.cwd:  # input was held: only a moved or replaced shell gets here
             raise RuntimeError("host shell directory changed before the command was sent; no command sent")
@@ -1603,14 +1650,17 @@ class TerminalService:
             raise RuntimeError("host shell executable unknown; no command sent")
         if command.script_path is not None:  # C-D69 (6)(c): `<shell> <file>`, shown by its first line
             shown = spill_shown(executable, command.command, command.script_path)
-            command.echo = f"[worker] $ {shown}\n".encode().replace(b"\n", b"\r\n")
+            command.echo = f"[{command.owner}] $ {shown}\n".encode().replace(b"\n", b"\r\n")
             argv = [executable, "-c", SPILL_SCRIPT, executable, shown, str(command.script_path)]
         else:
-            command.echo = f"[worker] $ {command.command}\n".encode().replace(b"\n", b"\r\n")
+            command.echo = f"[{command.owner}] $ {command.command}\n".encode().replace(b"\n", b"\r\n")
             argv = [executable, "-c", ECHO_SCRIPT, executable, command.command]
-        command.submitting = True  # from here the shell may have received the command
-        port.submit(control, argv,
-                    dict(self._automation()))
+        if command.owner == "manager":
+            argv[2] = argv[2].replace("[worker]", "[manager]")
+        automation = dict(self._automation())
+        with access.transmission(port) if access else nullcontext():
+            command.submitting = True  # the shell may have received the command
+            port.submit(control, argv, automation)
 
     # -- following a command ----------------------------------------------------------------
     def _follow(self, port: Any, command: _Command) -> None:
@@ -1646,7 +1696,7 @@ class TerminalService:
         if command.log_error is not None:
             result["log_error"] = command.log_error
         result.update(self._stop_marks(command))
-        self._journal({"type": "terminal_ended", "command_id": command.command_id, "status": result["status"],
+        self._journal({"type": "terminal_ended", "command_id": command.command_id, "owner": command.owner, "status": result["status"],
                        "exit_code": result.get("exit_code"), "signal": result.get("signal"),
                        "reason": result.get("reason"), "started_at": command.started_at, "ended_at": _now(),
                        "duration_seconds": duration, "log_path": str(command.log_path),
@@ -1673,7 +1723,7 @@ class TerminalService:
         command.port = port
         task_id = command.task_id  # a plain value: what an ended command's target keeps must not hold the command
         command.stop_registered = register_target(self._command_stop, StopTarget(
-            command.command_id, "worker", "terminal", task_id, identity=lambda: command.port.run_identity(),
+            command.command_id, command.owner, "terminal", task_id, identity=lambda: command.port.run_identity(),
             forbidden=self._stop_forbidden, task_status=lambda: self._status_of(task_id)))
 
     def _status_of(self, task_id: str | None) -> str | None:

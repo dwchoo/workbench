@@ -3,7 +3,7 @@
 The UI (``run_product``) runs unmodified against a scripted ui_v1 server; no real
 OMP, no credentials. Expectations (CW-06.md, BRIEF C-AC-06/14/15/19, before the
 implementation was read):
-- Attach shows three areas at once, focus and owner separately, and the replayed
+- Attach shows one agent tab above the host, focus and owner separately, and the replayed
   pane tails; replayed terminal queries are not answered (no duplicate input).
 - Ctrl-C / Ctrl-Z / Ctrl-\\ are forwarded as bytes (the UI is not signalled);
   a lone Esc reaches the pane promptly.
@@ -48,15 +48,20 @@ class ProductPtyTests(unittest.TestCase):
                                                             "cursor_visible": True})
 
     # -- attach view -----------------------------------------------------
-    def test_attach_shows_three_areas_focus_owner_and_replay_without_query_echo(self):
+    def test_attach_shows_both_tabs_focus_owner_and_replay_without_query_echo(self):
         server = ScriptedServer(snapshot=snap(owner="manager", mode="control_wait"), replay={
             "manager_omp": b"MGR-REPLAY\r\n\x1b[6n\x1b[c",
             "worker_omp": b"WRK-REPLAY\r\n\x1b[6n",
             "host_shell": b"SHELL-REPLAY$ \x1b[6n\x1b[>c"})
         ui = self.run_ui(server)
-        for text in ("MANAGER OMP", "WORKER OMP", "HOST SHELL", "MGR-REPLAY", "WRK-REPLAY", "SHELL-REPLAY",
+        for text in ("MANAGER OMP", "WORKER OMP", "HOST SHELL", "MGR-REPLAY", "SHELL-REPLAY",
                      "focus: MANAGER OMP", "owner: manager", "마지막 확인"):
             self.assertTrue(ui.wait_text(text, 5), f"{text!r} not visible:\n{ui.screen_text()}")
+        self.assertNotIn("WRK-REPLAY", ui.screen_text())
+        ui.send(PREFIX + b"2")
+        self.assertTrue(ui.wait_text("WRK-REPLAY", 5), ui.screen_text())
+        self.assertNotIn("MGR-REPLAY", ui.screen_text())
+        self.assertIn("SHELL-REPLAY", ui.screen_text())
         time.sleep(0.5)
         self.assertEqual(server.of("input"), [], "replayed queries answered as input")
         ui.send(PREFIX + b"q")

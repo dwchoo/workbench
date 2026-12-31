@@ -86,7 +86,7 @@ class Base(unittest.TestCase):
     def at(self, pane: PaneId, col: int, row: int, model=None) -> tuple[int, int]:
         """1-based terminal cell of the pane-local 0-based (col, row) in the CURRENT layout (may be outside the pane)."""
         m = model or self.model
-        top, left, _, _ = pane_boxes(m.rows, m.cols, m.layout, m.zoom)[pane]
+        top, left, _, _ = m.visible_boxes()[pane]
         return left + 2 + col, top + 2 + row
 
     def mouse(self, pane, button, col, row, release=False, model=None) -> None:
@@ -170,6 +170,7 @@ class ExtractionTests(Base):
         self.assertEqual(unicodedata.normalize("NFC", "e\u0301te\u0308"), unicodedata.normalize("NFC", self.copied()))
 
     def test_emoji(self):
+        self.model.set_focus(WRK)
         self.feed(WRK, "\U0001F600ok")
         self.drag(WRK, (0, 0), (3, 0))
         self.assertEqual("\U0001F600ok", self.copied())
@@ -225,8 +226,9 @@ class SelectionModelTests(Base):
         self.sender.sent.clear()
 
     def test_drag_leaving_the_pane_into_other_panes_is_clamped_to_the_start_pane(self):
+        self.model.set_focus(WRK)
         self.press(WRK, 3, 1)
-        for pane, col, row in ((MGR, 5, 1), (HOST, 5, 1), (MGR, 1, 0)):  # over the manager, the host, the borders
+        for pane, col, row in ((WRK, 5, 1), (HOST, 5, 1), (WRK, 1, 0)):
             x, y = self.at(pane, col, row)
             self.model.handle_input(sgr(32, x, y))
             self.assertEqual({}, self.spans(MGR))
@@ -269,10 +271,10 @@ class SelectionModelTests(Base):
 
     def test_divider_drag_moves_the_divider_and_selects_nothing(self):
         top, left, height, width = pane_boxes(self.model.rows, self.model.cols)[MGR]
-        x, y = left + width, top + 3  # the manager's right border (1-based) = the vertical divider
+        x, y = left + width // 2, top + height  # lower border of the agent area (1-based)
         self.model.handle_input(sgr(0, x, y))
-        self.model.handle_input(sgr(32, x + 5, y))
-        self.model.handle_input(sgr(0, x + 5, y, release=True))
+        self.model.handle_input(sgr(32, x, y + 4))
+        self.model.handle_input(sgr(0, x, y + 4, release=True))
         self.assertNotEqual(model_module.DEFAULT_LAYOUT, self.model.layout)
         self.assertIsNone(self.copied())
         for pane in (MGR, WRK, HOST):
@@ -376,6 +378,7 @@ class SelectionModelTests(Base):
         self.assertIsNone(self.copied())
 
     def test_replaced_session_replay_ends_the_selection(self):
+        self.model.set_focus(WRK)
         self.press(WRK, 0, 0)
         self.move(WRK, 6, 1)
         frame = ui_v1.Frame({"pane": "worker_omp", "session_id": "s", "generation": 2, "replay": True}, b"replayed text")
@@ -431,6 +434,7 @@ class SelectionModelTests(Base):
     def test_click_in_another_pane_ends_the_highlight_and_starts_nothing(self):
         self.drag(MGR, (0, 0), (6, 1))
         self.assertTrue(self.copied())
+        self.model.set_focus(WRK)
         self.press(WRK, 2, 0)
         self.release(WRK, 2, 0)
         self.assertEqual({}, self.spans(MGR))

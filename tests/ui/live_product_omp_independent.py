@@ -422,17 +422,17 @@ class LiveProductOmpProbe(unittest.TestCase):
         self.assertEqual(omp_sizes["worker_omp"], want[WRK])
 
         # S8 owner (clean prompt boundary, before any multi-line input): handoff refused before wb-handoff
-        # (visible), wb-handoff + prefix h hands the shell to the manager, typed/pasted input is then
+        # (visible), wb-handoff + prefix Ctrl-o hands the shell to the manager, typed/pasted input is then
         # refused visibly, focus does not change the owner, takeover request + confirm return it to the user.
         footer = lambda: ui.line(ui.rows - 1).strip()[:160]  # noqa: E731
         s8 = {"before": self.owner(self.status())}
-        ui.send(PREFIX + b"h")  # before wb-handoff: must be refused visibly (C-AC-08 direct handoff)
+        ui.send(PREFIX + b"\x0f")  # before wb-handoff: must be refused visibly (C-AC-08 direct handoff)
         ui.pause(1.0)
         s8["early_handoff_footer"], s8["early_owner"] = footer(), self.owner(self.status())
         ui.send(b"wb-handoff\r")
         ui.pause(2.0)
         s8["after_wb_handoff"] = self.owner(self.status())
-        ui.send(PREFIX + b"h")
+        ui.send(PREFIX + b"\x0f")
         ui.pause(1.5)
         s8["after_handoff"], s8["handoff_footer"] = self.owner(self.status()), footer()
         s8["header_manager"] = "host 입력 owner: manager" in ui.line(0)

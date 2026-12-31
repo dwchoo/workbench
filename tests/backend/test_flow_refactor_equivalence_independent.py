@@ -758,11 +758,13 @@ class TerminalPins(unittest.TestCase):
         self.assertEqual(calls.count("port.request_takeover"), 1)
 
     def test_a_control_wait_that_shows_up_late_is_given_back_once_more(self):
+        # T02: once PREPARE_WAIT expires, claim_manager must not be called; the late control_wait is returned to user.
         outcome = self.run_current("start_fails_while_the_control_wait_comes_late")
+        self.assertEqual(outcome["results"][0]["status"], "start_failed")
         self.assertEqual(outcome["results"][0]["host_terminal"], {"input_owner": "user", "parent_mode": "manual_prompt"})
         calls = self.port_calls(outcome)
+        self.assertNotIn("port.claim_manager", calls)
         self.assertEqual(calls.count("port.request_takeover"), 1)
-        self.assertLess(calls.index("port.claim_manager"), calls.index("port.request_takeover"))
 
     def test_the_current_command_is_set_under_the_service_lock_right_after_the_hold_is_released(self):
         lane = self.run_current("exit_zero")["events"]["caller"]

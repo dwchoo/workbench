@@ -10,10 +10,10 @@ a scratch project dir and a FAKE ``HOME`` (the user's ~/.omp ~/.agents ~/.claude
 with a fake API key string. Nothing is ever typed into an OMP pane, so no prompt is submitted. The real product UI
 (``attach``) runs on a PTY this probe owns and drives the real Bash host shell:
 
-background job + TERM/HUP-ignoring background job + a setsid daemon + a long foreground job -> ``Ctrl-] k`` -> the
+background job + TERM/HUP-ignoring background job + a setsid daemon + a long foreground job -> ``Ctrl-] Ctrl-k`` -> the
 confirmation is drawn -> ``k`` -> every job PID is gone, the daemon survives (this probe kills it afterwards by exact
 identity) -> the pane shows 'host terminal 종료됨' -> Enter -> a new shell (new pid, generation 2, owner user, same cwd)
-takes input, ``wb-handoff`` + ``Ctrl-] h`` hand it to the manager -> OMPs and backend unchanged -> detach -> confirmed
+takes input, ``wb-handoff`` + ``Ctrl-] Ctrl-o`` hand it to the manager -> OMPs and backend unchanged -> detach -> confirmed
 shutdown -> nothing naming the scratch root survives (exact-identity cleanup; survivors are failures).
 Evidence: JSON lines on stderr.
 """
@@ -169,15 +169,15 @@ class LiveShellKillP27s(unittest.TestCase):
              sessions={k: int(Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()[3]) for k, p in
                        {**jobs, "daemon": daemon}.items()})
 
-        # -- Ctrl-] k: the confirmation is drawn; x cancels; Ctrl-] k then k confirms
-        term.send(PREFIX + b"k")
+        # -- Ctrl-] Ctrl-k: the confirmation is drawn; x cancels; Ctrl-] Ctrl-k then k confirms
+        term.send(PREFIX + b"\x0b")
         self.assertTrue(term.until(lambda: KILL_TEXT in term.text(), 10), term.text()[-800:])
         term.send(b"x")
         self.assertTrue(term.until(lambda: KILL_TEXT not in term.text(), 10))
         term.pump(1.0)
         self.assertTrue(all(ticks(p) == self.mine[p] for p in jobs.values()), "the cancelled confirmation killed")
         self.assertTrue(self.status()["panes"]["host_shell"]["alive"])
-        term.send(PREFIX + b"k")
+        term.send(PREFIX + b"\x0b")
         self.assertTrue(term.until(lambda: KILL_TEXT in term.text(), 10))
         t0 = time.monotonic()
         term.send(b"k")
@@ -218,7 +218,7 @@ class LiveShellKillP27s(unittest.TestCase):
         self.type_host("wb-handoff")
         self.wait_status(lambda s: (s["panes"]["host_shell"].get("shell") or {}).get("parent_mode") == "control_wait",
                          20)
-        term.send(PREFIX + b"h")
+        term.send(PREFIX + b"\x0f")
         handed = self.wait_status(lambda s: s["panes"]["host_shell"].get("input_owner") == "manager", 20)
         note(step="handoff", owner=handed["panes"]["host_shell"]["input_owner"])
 

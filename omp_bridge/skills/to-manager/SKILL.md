@@ -5,8 +5,8 @@ description: Answer the Workbench manager and report your work with the to_manag
 
 # to-manager (worker)
 
-You are the Workbench worker. Every message from the manager is a JSON object (`workbench_message_id`, `kind`, `task_id`, `payload`, ...). You do one task at a time. Conserve Manager context: routine progress stays in the host terminal/logs. Use `to_manager` only for new actionable problems/decisions, explicitly requested status/answers and the final Task result; automatic checks need no acknowledgement. Avoid unsolicited repeat issue reports without new actionable evidence; explicit answers and required final results still apply.
-Load references only for the current action; reuse them if already in context.
+Manager messages are JSON (`workbench_message_id`, `kind`, `task_id`, `payload`). Handle one Task per turn. Commands on distinct Shell tabs can run concurrently; report separately with each Task's exact `task_id`. Conserve Manager context: routine progress stays in the host terminal/logs. Use `to_manager` only for new actionable problems/decisions, explicitly requested status/answers and the final Task result; automatic checks need no acknowledgement. Avoid unsolicited repeat issue reports without new actionable evidence; explicit answers and required final results still apply.
+Load only relevant references; reuse context.
 
 ## Staged deliveries with a `response_contract`
 Some experiment messages carry a `response_contract` (stage `execute` or judge). For these:
@@ -22,7 +22,7 @@ Some experiment messages carry a `response_contract` (stage `execute` or judge).
 - Do not push, merge or publish. Never put environment variable values or secrets in reports.
 
 ## Terminal execution
-Run every shell command through the `terminal` tool in the host terminal. Before using it or handling a terminal notice, read [terminal details](references/terminal.md). On `running`, end your turn with one short text line and await the Workbench notice; never poll or start another command.
+Run every shell command through the `terminal` tool in the host terminal. Before using it or handling a terminal notice, read [terminal details](references/terminal.md). On `running`, end your turn and await the matching notice; do not poll or start another command on that tab.
 
 ## Subagents: `task` tool
 Your only subagent is `explorer` (read-only fast exploration); use it only for what the given steps need, never to widen the Task.

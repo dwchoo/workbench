@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "revision": "r2",
+  "authority": "2026-12-30 사용자 발화. Manager 직접 확인·제어와 상단 상태바 문제를 SSH보다 먼저 해결",
+  "acceptance_ids": [
+    "AC-T06",
+    "AC-T10",
+    "AC-T14",
+    "AC-P2-G"
+  ],
+  "gate_items": [
+    {
+      "id": "G-T06",
+      "acceptance_ids": [
+        "AC-T06"
+      ],
+      "required_evidence_level": "runtime"
+    },
+    {
+      "id": "G-T10",
+      "acceptance_ids": [
+        "AC-T10"
+      ],
+      "required_evidence_level": "runtime"
+    },
+    {
+      "id": "G-T14",
+      "acceptance_ids": [
+        "AC-T14"
+      ],
+      "required_evidence_level": "runtime"
+    },
+    {
+      "id": "G-P2-G",
+      "acceptance_ids": [
+        "AC-P2-G"
+      ],
+      "required_evidence_level": "runtime"
+    }
+  ]
+}

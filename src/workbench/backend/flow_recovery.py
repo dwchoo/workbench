@@ -67,7 +67,7 @@ STOP_SURVIVOR_TOOL = "stop_survivor"  # C-D71 (1): end one proven process the pr
 STOP_COMMAND_TOOL = "stop_command"  # command-stop CS-05: end one command Workbench tracks (not a survivor)
 MANAGER_TOOLS = (RESTART_WORKER_TOOL, STATUS_TOOL, STOP_SURVIVOR_TOOL, STOP_COMMAND_TOOL)
 WORKER_NOTICE_TYPES = ("terminal_check", "terminal_done", "status_check")
-MANAGER_NOTICE_TYPES = ("worker_stalled", "report_delivery_unknown", "worker_restarted", "manager_recovery",
+MANAGER_NOTICE_TYPES = ("terminal_check", "terminal_done", "worker_stalled", "report_delivery_unknown", "worker_restarted", "manager_recovery",
                         "worker_terminal_done",  # p27-cd70-02 Q3: a previous worker session's command ended
                         "backend_restarted")  # C-D71 (2): the backend restarted with an open Task
 # Task Inbox (TI-10): a request for the manager to review (Hub ``inbox_notice``). Kept apart from the recovery

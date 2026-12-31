@@ -1,18 +1,12 @@
-"""Independent CW-06 resizable-splits tests (p27-cd59-test-01, unit V-CW-06-p2.7-resize).
-
-Expectations come from C-D59 (user request: "manager, worker, 터미널 간에 좌우 창 길이를 조절할 수 있으면 좋겠어") and the
-Root-specified contract, written before layout.py / model.py were read:
-
-- two adjustable splits: manager|worker (vertical divider, top row) and top row|host terminal (horizontal divider);
-  each keeps every pane at >= 10 inner columns / >= 3 inner rows (when the window is big enough), follows window resizes
-  proportionally; the panes always tile the body exactly.
+"""Agent tabs and the adjustable agent/host divider (C-D59, updated for agent tabs).
+- One full-width agent above the host, minimum inner sizes and proportional height on resize.
 - mouse (while capture is on): press on a divider line, motion, release moves it by the mouse delta; divider clicks never
   reach a pane and never change focus. MOUSE-MODE CONTRACT (C-D59 correction p27-cd59-test-02, supersedes the earlier
   "?1002 only while a divider is held" wording, which killed all mouse reporting in tmux/xterm/herdr because
   1000/1002/1003 are ONE tracking mode there): ``?1000h ?1002h ?1006h`` are enabled once at start, nothing is switched
   during a drag, and all of them are off after every exit path (detach, SIGTERM, SIGHUP, backend closing, connection
   loss, prefix m ...). Asserted on a single-tracking-mode outer-terminal model (``OuterMouse``), not on byte presence.
-- keys: prefix Left/Right moves the vertical divider, prefix Up/Down the horizontal one; after a prefix+arrow bare arrows
+- keys: prefix Left/Right selects an agent, Up/Down moves the divider. Bare arrows
   within about one second keep resizing (tmux-like), any other key ends the repeat and is handled normally (delivered);
   prefix z zooms the focused pane over the whole body and back, prefix = resets the splits.
 - every effective layout change sends per-pane resize frames equal to the drawn inner sizes, debounced during drags, and
@@ -46,7 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import independent_support_cw06 as support  # noqa: E402
-from independent_support_cw06 import RecordingSender, ScriptedServer, UiPty, snap  # noqa: E402
+from independent_support_cw06 import AGENT_STUB_HEADER, RecordingSender, ScriptedServer, UiPty, snap  # noqa: E402
 from workbench.contracts import ui_v1  # noqa: E402
 from workbench.contracts.v1 import DisplayChunk, PaneId  # noqa: E402
 from workbench.ui.product.input import PREFIX  # noqa: E402
@@ -131,13 +125,7 @@ def make_model(sender, rows, cols, clock):
 
 def rects(model) -> dict[PaneId, tuple[int, int, int, int]]:
     """(top, left, height, width) incl. border of the visible panes, exactly as the curses view draws them."""
-    layout, zoom = getattr(model, "layout", None), getattr(model, "zoom", None)
-    if layout is not None:
-        try:
-            return pane_rects(model.rows, model.cols, layout, zoom)
-        except TypeError:
-            pass
-    return pane_rects(model.rows, model.cols)
+    return pane_rects(model.rows, model.cols, model.layout, model.zoom, model.active_agent)
 
 
 def inner(rect) -> tuple[int, int]:
@@ -210,34 +198,29 @@ class Sim:
                 out[fields["pane"]] = (fields["rows"], fields["cols"])
         return out
 
-    def dividers(self):
-        """1-based grab cells: (vx_manager_border, vx_worker_border, vy, hy_host_top_border, hy_top_row_bottom, hx)."""
-        r = rects(self.model)
-        m, w, h = r[M], r[W], r[H]
-        vy = m[0] + 1 + m[2] // 2
-        return m[1] + m[3], w[1] + 1, vy, h[0] + 1, h[0], h[1] + h[3] // 2
+    def divider(self):
+        """1-based host and agent borders, and an interior grab column."""
+        host = rects(self.model)[H]
+        return host[0] + 1, host[0], self.model.cols // 2
 
     def widths(self) -> tuple[int, int]:
-        r = rects(self.model)
-        return r[M][3], r[W][3]
+        return self.model.sizes[M][1], self.model.sizes[W][1]
 
     def heights(self) -> tuple[int, int]:
         r = rects(self.model)
-        return r[M][2], r[H][2]
+        return r[self.model.active_agent][2], r[H][2]
 
 
 def tiled(test: unittest.TestCase, model, msg: str = "") -> None:
     r = rects(model)
     rows, cols = model.rows, model.cols
     body = rows - HEADER - FOOTER
-    m, w, h = r[M], r[W], r[H]
-    test.assertEqual((m[0], w[0]), (HEADER, HEADER), msg)
-    test.assertEqual(m[1], 0, msg)
-    test.assertEqual(m[1] + m[3], w[1], f"gap/overlap between manager and worker {r} {msg}")
-    test.assertEqual(w[1] + w[3], cols, f"worker does not reach the right edge {r} {msg}")
-    test.assertEqual(m[2], w[2], msg)
-    test.assertEqual((h[0], h[1], h[3]), (HEADER + m[2], 0, cols), f"host not directly below, full width {r} {msg}")
-    test.assertEqual(h[0] + h[2], HEADER + body, f"host does not reach the footer {r} {msg}")
+    test.assertEqual(set(r), {model.active_agent, H}, msg)
+    agent, host = r[model.active_agent], r[H]
+    test.assertEqual((agent[0], agent[1], agent[3]), (HEADER, 0, cols), msg)
+    test.assertEqual((host[0], host[1], host[3]), (HEADER + agent[2], 0, cols), msg)
+    test.assertEqual(model.sizes[M], model.sizes[W], msg)
+    test.assertEqual(host[0] + host[2], HEADER + body, f"host does not reach the footer {r} {msg}")
 
 
 def sent_matches_drawn(test: unittest.TestCase, sim: Sim, msg: str = "") -> None:
@@ -263,24 +246,20 @@ class SplitGeometryTests(unittest.TestCase):
                 sim = Sim(rows, cols)
                 tiled(self, sim.model)
                 mw, ww = sim.widths()
-                self.assertLessEqual(abs(mw - ww), 1, "default manager|worker split is not about half")
+                self.assertEqual((mw, ww), (cols - 2, cols - 2))
                 top, bottom = sim.heights()
                 self.assertLessEqual(abs(top - bottom), 2, "default top|host split is not about half")
 
     def test_extreme_drags_clamp_to_minimum_inner_size_at_many_sizes(self):
         for rows, cols in self.SIZES:
-            for axis in ("v", "h"):
-                for direction in (-1, +1):
-                    with self.subTest(size=(rows, cols), axis=axis, direction=direction):
-                        sim = Sim(rows, cols)
-                        vx, _, vy, hy, _, hx = sim.dividers()
-                        if axis == "v":
-                            sim.drag(vx, vy, 1 if direction < 0 else cols + 50, vy, steps=4)
-                        else:
-                            sim.drag(hx, hy, hx, 1 if direction < 0 else rows + 50, steps=4)
-                        tiled(self, sim.model)
-                        min_inner_ok(self, sim.model, f"{rows}x{cols} {axis}{direction}")
-                        sent_matches_drawn(self, sim)
+            for direction in (-1, +1):
+                with self.subTest(size=(rows, cols), direction=direction):
+                    sim = Sim(rows, cols)
+                    hy, _, hx = sim.divider()
+                    sim.drag(hx, hy, hx, 1 if direction < 0 else rows + 50, steps=4)
+                    tiled(self, sim.model)
+                    min_inner_ok(self, sim.model)
+                    sent_matches_drawn(self, sim)
 
     def test_extreme_keyboard_moves_clamp_at_many_sizes(self):
         for rows, cols in self.SIZES:
@@ -296,8 +275,7 @@ class SplitGeometryTests(unittest.TestCase):
 
     def test_smallest_supported_window_stays_valid(self):
         sim = Sim(MIN_ROWS, MIN_COLS)
-        vx, _, vy, hy, _, hx = sim.dividers()
-        sim.drag(vx, vy, 1, vy)
+        hy, _, hx = sim.divider()
         sim.drag(hx, hy, hx, 1)
         sim.keys(P + LEFT)
         sim.keys(P + UP)
@@ -307,22 +285,17 @@ class SplitGeometryTests(unittest.TestCase):
             self.assertGreaterEqual(inner(rect)[1], 1)
         sent_matches_drawn(self, sim)
 
-    def test_split_follows_window_resize_proportionally(self):
+    def test_agent_host_split_follows_window_resize_proportionally(self):
         sim = Sim(40, 140)
-        vx, _, vy, hy, _, hx = sim.dividers()
-        target = int(140 * 0.3)
-        sim.drag(vx, vy, target + 1, vy)  # manager box ~30 % wide
-        vx, _, vy, hy, _, hx = sim.dividers()
+        hy, _, hx = sim.divider()
         sim.drag(hx, hy, hx, hy + 8)  # top row grows by 8 rows
-        col_share = sim.widths()[0] / 140
         row_share = sim.heights()[0] / (40 - HEADER - FOOTER)
-        self.assertAlmostEqual(col_share, 0.3, delta=0.03)
         for rows, cols in ((50, 200), (30, 100), (45, 260), (60, 90)):
             with self.subTest(size=(rows, cols)):
                 sim.model.resize(rows, cols)
                 sim.flush()
                 tiled(self, sim.model)
-                self.assertAlmostEqual(sim.widths()[0] / cols, col_share, delta=0.04, msg="manager share drifted")
+                self.assertEqual(sim.widths(), (cols - 2, cols - 2))
                 self.assertAlmostEqual(sim.heights()[0] / (rows - HEADER - FOOTER), row_share, delta=0.08)
                 min_inner_ok(self, sim.model)
                 sent_matches_drawn(self, sim)
@@ -338,53 +311,40 @@ class SplitGeometryTests(unittest.TestCase):
 
 # ------------------------------------------------------------------------------------------------- mouse drag
 class DividerDragModelTests(unittest.TestCase):
-    def test_vertical_drag_moves_divider_by_mouse_delta_from_either_border(self):
-        for which in (0, 1):
-            for delta in (-25, -7, 9, 30):
-                with self.subTest(border=which, delta=delta):
-                    sim = Sim(40, 140)
-                    before = sim.widths()
-                    vx = sim.dividers()[which]
-                    vy = sim.dividers()[2]
-                    sim.drag(vx, vy, vx + delta, vy)
-                    self.assertEqual(sim.widths()[0], before[0] + delta)
-                    self.assertEqual(sum(sim.widths()), 140)
-                    tiled(self, sim.model)
-                    sent_matches_drawn(self, sim)
-
+    def test_dragging_through_the_center_of_the_agent_no_longer_resizes(self):
+        sim = Sim()
+        before, mark = rects(sim.model), sim.mark()
+        sim.drag(70, 8, 95, 8)
+        self.assertEqual(rects(sim.model), before)
+        self.assertEqual(sim.after(mark, "resize"), [])
     def test_horizontal_drag_moves_divider_by_mouse_delta_from_either_border(self):
-        for which in (3, 4):
+        for which in (0, 1):
             for delta in (-9, -3, 4, 10):
                 with self.subTest(border=which, delta=delta):
                     sim = Sim(40, 140)
                     before = sim.heights()
-                    d = sim.dividers()
-                    sim.drag(d[5], d[which], d[5], d[which] + delta)
+                    d = sim.divider()
+                    sim.drag(d[2], d[which], d[2], d[which] + delta)
                     self.assertEqual(sim.heights()[0], before[0] + delta)
                     tiled(self, sim.model)
                     sent_matches_drawn(self, sim)
 
     def test_divider_follows_the_mouse_during_the_drag(self):
         sim = Sim(40, 140)
-        vx, _, vy, *_ = sim.dividers()
-        start = sim.widths()[0]
-        sim.mouse(PRESS, vx, vy)
-        for step in (3, 8, 15, 6, -4):
-            sim.mouse(MOTION, vx + step, vy, dt=0.01)
-            self.assertEqual(sim.widths()[0], start + step, f"divider is not under the pointer at delta {step}")
-        sim.mouse(PRESS, vx - 4, vy, release=True)
+        y, _, x = sim.divider()
+        start = sim.heights()[0]
+        sim.mouse(PRESS, x, y)
+        for step in (3, 8, 12, 6, -4):
+            sim.mouse(MOTION, x, y + step, dt=0.01)
+            self.assertEqual(sim.heights()[0], start + step)
+        sim.mouse(PRESS, x, y - 4, release=True)
 
-    def test_drag_only_touches_its_own_axis(self):
-        sim = Sim(40, 140)
-        vx, _, vy, *_ = sim.dividers()
-        heights = sim.heights()
-        sim.drag(vx, vy, vx + 20, vy + 5)  # vertical divider dragged diagonally: only the width moves
-        self.assertEqual(sim.heights(), heights)
-        sim = Sim(40, 140)
-        d = sim.dividers()
-        widths = sim.widths()
-        sim.drag(d[5], d[3], d[5] + 30, d[3] + 3)
-        self.assertEqual(sim.widths(), widths)
+    def test_diagonal_drag_only_changes_height(self):
+        sim = Sim()
+        y, _, x = sim.divider()
+        sim.drag(x, y, x + 30, y + 3)
+        self.assertEqual(sim.heights()[0], Sim().heights()[0] + 3)
+        self.assertEqual(sim.widths(), (138, 138))
 
     def test_divider_clicks_never_reach_panes_or_change_focus(self):
         for pane_app_mouse in (False, True):
@@ -393,10 +353,10 @@ class DividerDragModelTests(unittest.TestCase):
                 if pane_app_mouse:  # panes whose application tracks the mouse get clicks forwarded elsewhere
                     for pane in (M, W, H):
                         sim.feed(pane, b"\x1b[?1000h\x1b[?1006h")
-                vx0, vx1, vy, hy0, hy1, hx = sim.dividers()
+                hy0, hy1, hx = sim.divider()
                 mark = sim.mark()
                 layout_before = rects(sim.model)
-                for x, y in ((vx0, vy), (vx1, vy), (vx0, vy + 1), (hx, hy0), (hx, hy1), (hx + 5, hy0)):
+                for x, y in ((hx, hy0), (hx, hy1), (hx + 5, hy0)):
                     sim.mouse(PRESS, x, y)
                     sim.mouse(PRESS, x, y, release=True)
                 self.assertEqual(sim.after(mark, "input"), [], "a divider click was delivered to a pane")
@@ -408,18 +368,18 @@ class DividerDragModelTests(unittest.TestCase):
 
     def test_interior_click_still_focuses_so_the_click_test_is_meaningful(self):
         sim = Sim(40, 140, focus="manager_omp")
-        w = rects(sim.model)[W]
+        w = rects(sim.model)[H]
         mark = sim.mark()
         sim.mouse(PRESS, w[1] + 5, w[0] + 4)
         sim.mouse(PRESS, w[1] + 5, w[0] + 4, release=True)
-        self.assertEqual(sim.model.focus, W)
+        self.assertEqual(sim.model.focus, H)
         self.assertTrue(sim.after(mark, "focus"))
 
     def test_drag_frames_reach_the_backend_never_keys(self):
         sim = Sim(40, 140)
-        vx, _, vy, *_ = sim.dividers()
+        y, _, x = sim.divider()
         mark = sim.mark()
-        sim.drag(vx, vy, vx - 30, vy)
+        sim.drag(x, y, x, y - 6)
         self.assertEqual(sim.after(mark, "input"), [])
         self.assertEqual(sim.after(mark, "paste"), [])
         self.assertEqual(sim.after(mark, "focus"), [])
@@ -428,26 +388,26 @@ class DividerDragModelTests(unittest.TestCase):
         sent_matches_drawn(self, sim)
 
     def test_drag_resize_frames_are_debounced_not_a_flood(self):
-        sim = Sim(60, 260)
-        vx, _, vy, *_ = sim.dividers()
+        sim = Sim(320, 260)
+        y, _, x = sim.divider()
         mark = sim.mark()
-        sim.mouse(PRESS, vx, vy)
+        sim.mouse(PRESS, x, y)
         for i in range(1, 121):  # 120 motion reports, 20 ms apart (2.4 s), every one moves the divider
-            sim.mouse(MOTION, vx - i, vy, dt=0.02)
-        sim.mouse(PRESS, vx - 120, vy, release=True)
+            sim.mouse(MOTION, x, y - i, dt=0.02)
+        sim.mouse(PRESS, x, y - 120, release=True)
         sim.wait(0.5)
         frames = [f for f in sim.after(mark, "resize") if f[1]["pane"] == "manager_omp"]
         self.assertGreaterEqual(len(frames), 2, "no intermediate/final resize frames at all")
         self.assertLessEqual(len(frames), 30, f"{len(frames)} manager resize frames for 120 motions: flooding")
         sent_matches_drawn(self, sim)
         # burst inside one instant: at most a couple of frames, the final one still exact
-        sim = Sim(60, 260)
-        vx, _, vy, *_ = sim.dividers()
+        sim = Sim(120, 260)
+        y, _, x = sim.divider()
         mark = sim.mark()
-        sim.mouse(PRESS, vx, vy)
+        sim.mouse(PRESS, x, y)
         for i in range(1, 101):
-            sim.mouse(MOTION, vx + i % 40, vy, dt=0.0)
-        sim.mouse(PRESS, vx + 40, vy, release=True)
+            sim.mouse(MOTION, x, y + i % 40, dt=0.0)
+        sim.mouse(PRESS, x, y + 40, release=True)
         sim.wait(0.5)
         burst = [f for f in sim.after(mark, "resize") if f[1]["pane"] == "manager_omp"]
         self.assertLessEqual(len(burst), 3, f"{len(burst)} frames for a same-instant burst")
@@ -457,11 +417,11 @@ class DividerDragModelTests(unittest.TestCase):
         for button in (1, 2, 64, 65):
             with self.subTest(button=button):
                 sim = Sim(40, 140)
-                vx, _, vy, *_ = sim.dividers()
+                y, _, x = sim.divider()
                 before, mark = rects(sim.model), sim.mark()
-                sim.mouse(button, vx, vy)
-                sim.mouse(MOTION + button, vx + 20, vy)
-                sim.mouse(button, vx + 20, vy, release=True)
+                sim.mouse(button, x, y)
+                sim.mouse(MOTION + button, x, y + 20)
+                sim.mouse(button, x, y + 20, release=True)
                 self.assertEqual(rects(sim.model), before)
                 self.assertEqual(sim.after(mark, "resize"), [])
 
@@ -477,41 +437,41 @@ class DividerDragModelTests(unittest.TestCase):
     def test_no_drag_without_mouse_capture(self):
         sim = Sim(40, 140)
         sim.keys(P + b"m")  # capture off
-        vx, _, vy, *_ = sim.dividers()
+        y, _, x = sim.divider()
         before, mark = rects(sim.model), sim.mark()
-        sim.drag(vx, vy, vx + 20, vy)
+        sim.drag(x, y, x, y + 20)
         self.assertEqual(rects(sim.model), before)
         self.assertEqual(sim.after(mark, "resize"), [])
         self.assertEqual(sim.after(mark, "input"), [])
 
     def test_lost_release_report_ends_the_drag(self):
         sim = Sim(40, 140)
-        vx, _, vy, *_ = sim.dividers()
-        sim.mouse(PRESS, vx, vy)
-        sim.mouse(MOTION, vx + 10, vy)
-        width = sim.widths()[0]
-        sim.mouse(MOTION + 3, vx + 25, vy)  # motion with no button held: the release was lost
-        sim.mouse(MOTION, vx + 30, vy)
-        self.assertEqual(sim.widths()[0], width, "divider kept following the pointer after the button was gone")
+        y, _, x = sim.divider()
+        sim.mouse(PRESS, x, y)
+        sim.mouse(MOTION, x, y + 10)
+        height = sim.heights()[0]
+        sim.mouse(MOTION + 3, x, y + 25)  # motion with no button held: the release was lost
+        sim.mouse(MOTION, x, y + 30)
+        self.assertEqual(sim.heights()[0], height, "divider kept following the pointer after the button was gone")
 
     def test_keys_after_a_drag_go_to_the_pane_normally(self):
         sim = Sim(40, 140)
-        vx, _, vy, *_ = sim.dividers()
-        sim.drag(vx, vy, vx + 10, vy)
+        y, _, x = sim.divider()
+        sim.drag(x, y, x, y + 10)
         mark = sim.mark()
         sim.keys(b"hello")
         self.assertEqual(b"".join(f[2] for f in sim.after(mark, "input")), b"hello")
 
     def test_prefix_command_during_a_drag_ends_it_and_is_handled(self):
         sim = Sim(40, 140)
-        vx, _, vy, *_ = sim.dividers()
-        sim.mouse(PRESS, vx, vy)
-        sim.mouse(MOTION, vx + 6, vy)
+        y, _, x = sim.divider()
+        sim.mouse(PRESS, x, y)
+        sim.mouse(MOTION, x, y + 6)
         sim.keys(P + b"2")
         self.assertEqual(sim.model.focus, W)
-        width = sim.widths()[0]
-        sim.mouse(MOTION, vx + 20, vy)
-        self.assertEqual(sim.widths()[0], width, "drag continued after a prefix command")
+        height = sim.heights()[0]
+        sim.mouse(MOTION, x, y + 20)
+        self.assertEqual(sim.heights()[0], height, "drag continued after a prefix command")
 
     def test_scroll_position_is_kept_across_layout_changes(self):
         sim = Sim(40, 140, focus="host_shell")
@@ -527,8 +487,8 @@ class DividerDragModelTests(unittest.TestCase):
 
         before = numbers()
         self.assertTrue(before and 400 not in before, before)
-        d = sim.dividers()
-        sim.drag(d[5], d[3], d[5], d[3] - 5)
+        hy, _, hx = sim.divider()
+        sim.drag(hx, hy, hx, hy - 5)
         after = numbers()
         self.assertTrue(after, "history view vanished after the layout change")
         self.assertEqual(after, list(range(after[0], after[0] + len(after))), "history lines out of order")
@@ -539,7 +499,7 @@ class DividerDragModelTests(unittest.TestCase):
 
 # ---------------------------------------------------------------------------------------------- keyboard
 class KeyboardResizeTests(unittest.TestCase):
-    def test_prefix_arrows_move_the_matching_divider_in_the_natural_direction(self):
+    def test_prefix_arrows_select_tabs_or_move_the_agent_host_divider(self):
         cases = [(RIGHT, "w", +1), (LEFT, "w", -1), (DOWN, "h", +1), (UP, "h", -1)]
         for key, axis, sign in cases:
             with self.subTest(key=key):
@@ -548,36 +508,37 @@ class KeyboardResizeTests(unittest.TestCase):
                 sim.keys(P + key)
                 new_w, new_h = sim.widths(), sim.heights()
                 if axis == "w":
-                    self.assertGreater((new_w[0] - widths[0]) * sign, 0, f"{widths} -> {new_w}")
-                    self.assertEqual(new_h, heights, "a horizontal key moved the vertical divider")
+                    self.assertEqual(sim.model.focus, W if key == RIGHT else M)
+                    self.assertEqual(new_w, widths)
+                    self.assertEqual(new_h, heights, "tab switch changed the row height")
                 else:
                     self.assertGreater((new_h[0] - heights[0]) * sign, 0, f"{heights} -> {new_h}")
-                    self.assertEqual(new_w, widths, "a vertical key moved the horizontal divider")
+                    self.assertEqual(new_w, widths, "height change affected tab width")
                 self.assertEqual(sim.after(mark, "input"), [], "the arrow was typed into a pane")
                 tiled(self, sim.model)
                 sent_matches_drawn(self, sim)
 
     def test_bare_arrows_repeat_inside_the_window_without_the_prefix(self):
         sim = Sim(40, 140)
-        w0, mark = sim.widths()[0], sim.mark()
-        sim.keys(P + RIGHT)
-        w1 = sim.widths()[0]
-        sim.keys(RIGHT, 0.4)
-        w2 = sim.widths()[0]
-        sim.keys(RIGHT, 0.4)
-        w3 = sim.widths()[0]
+        w0, mark = sim.heights()[0], sim.mark()
+        sim.keys(P + DOWN)
+        w1 = sim.heights()[0]
+        sim.keys(DOWN, 0.4)
+        w2 = sim.heights()[0]
+        sim.keys(DOWN, 0.4)
+        w3 = sim.heights()[0]
         self.assertTrue(w0 < w1 < w2 < w3, (w0, w1, w2, w3))
         self.assertEqual(sim.after(mark, "input"), [], "a repeated arrow was delivered to the pane")
         sent_matches_drawn(self, sim)
 
     def test_repeat_window_is_renewed_by_each_bare_arrow(self):
         sim = Sim(40, 140)
-        sim.keys(P + RIGHT)
-        widths = [sim.widths()[0]]
+        sim.keys(P + DOWN)
+        heights = [sim.heights()[0]]
         for _ in range(4):  # 0.7 s apart: each is within ~1 s of the previous one, total 2.8 s
-            sim.keys(RIGHT, 0.7)
-            widths.append(sim.widths()[0])
-        self.assertEqual(widths, sorted(set(widths)), f"resize repeat stopped early: {widths}")
+            sim.keys(DOWN, 0.7)
+            heights.append(sim.heights()[0])
+        self.assertEqual(heights, sorted(set(heights)), f"resize repeat stopped early: {heights}")
 
     def test_bare_arrow_after_the_window_is_a_normal_key(self):
         for late in (1.6, 3.0):
@@ -616,11 +577,11 @@ class KeyboardResizeTests(unittest.TestCase):
 
     def test_mixed_chunk_arrows_then_text_then_arrow(self):
         sim = Sim(40, 140)
-        w0 = sim.widths()[0]
-        sim.keys(P + RIGHT)
+        h0 = sim.heights()[0]
+        sim.keys(P + DOWN)
         mark = sim.mark()
-        sim.keys(RIGHT + RIGHT + b"x" + RIGHT, 0.1)
-        self.assertEqual(sim.widths()[0], w0 + 3 * 2, "two bare arrows in one read should each resize")
+        sim.keys(DOWN + DOWN + b"x" + RIGHT, 0.1)
+        self.assertEqual(sim.heights()[0], h0 + 3, "two bare arrows in one read should each resize")
         self.assertEqual(b"".join(f[2] for f in sim.after(mark, "input")), b"x" + RIGHT)
 
     def test_lone_escape_ends_the_repeat(self):
@@ -646,24 +607,24 @@ class KeyboardResizeTests(unittest.TestCase):
         self.assertEqual(b"".join(f[2] for f in inputs), RIGHT)
         self.assertEqual({f[1]["pane"] for f in inputs}, {"worker_omp"})
 
-    def test_prefix_arrow_repeat_can_mix_axes(self):
+    def test_arrow_repeat_can_mix_tab_switches_and_height_adjustments(self):
         sim = Sim(40, 140)
-        w0, h0 = sim.widths()[0], sim.heights()[0]
+        h0 = sim.heights()[0]
         sim.keys(P + RIGHT)
         sim.keys(DOWN, 0.2)
-        self.assertGreater(sim.widths()[0], w0)
+        self.assertEqual(sim.model.focus, W)
         self.assertGreater(sim.heights()[0], h0)
 
     def test_pane_clamp_stops_the_divider_and_sends_nothing_more(self):
         sim = Sim(40, 140)
-        sim.keys(P + RIGHT)
+        sim.keys(P + DOWN)
         for _ in range(120):
-            sim.keys(RIGHT, 0.05)
-        w = sim.widths()
-        self.assertGreaterEqual(inner(rects(sim.model)[W])[1], 10)
+            sim.keys(DOWN, 0.05)
+        w = sim.heights()
+        self.assertGreaterEqual(inner(rects(sim.model)[H])[0], 3)
         mark = sim.mark()
-        sim.keys(RIGHT, 0.05)
-        self.assertEqual(sim.widths(), w)
+        sim.keys(DOWN, 0.05)
+        self.assertEqual(sim.heights(), w)
         self.assertEqual(sim.after(mark, "resize"), [], "a clamped move still sent resize frames")
         self.assertEqual(sim.after(mark, "input"), [])
 
@@ -723,7 +684,7 @@ class ZoomResetTests(unittest.TestCase):
             self.assertIn(sim.model.focus, rects(sim.model), f"focus {sim.model.focus} is not visible after {key!r}")
             self.assertEqual(len(rects(sim.model)), 1)
         sim.keys(P + b"z")
-        self.assertEqual(len(rects(sim.model)), 3)
+        self.assertEqual(len(rects(sim.model)), 2)
 
     def test_zoomed_view_resizes_with_the_window_and_reports_sizes(self):
         sim = Sim(40, 140, focus="worker_omp")
@@ -733,14 +694,17 @@ class ZoomResetTests(unittest.TestCase):
         self.assertEqual(rects(sim.model)[W], (HEADER, 0, 30 - HEADER - FOOTER, 100))
         self.assertEqual(sim.last_sent()["worker_omp"], (30 - HEADER - FOOTER - 2, 98))
 
-    def test_no_divider_drag_while_zoomed_and_arrows_do_not_break_it(self):
+    def test_zoom_disables_the_divider_but_keeps_agent_switching_available(self):
         sim = Sim(40, 140)
         sim.keys(P + b"z")
         before = rects(sim.model)
-        sim.drag(70, 20, 90, 20)
-        sim.keys(P + RIGHT)
+        sim.drag(70, 20, 70, 25)
+        sim.keys(P + UP)
         self.assertEqual(rects(sim.model), before)
-        self.assertEqual(len(before), 1)
+        self.assertEqual(set(before), {M})
+        sim.keys(P + RIGHT)
+        self.assertEqual(rects(sim.model), {W: before[M]})
+        self.assertIs(sim.model.focus, W)
 
     def test_reset_restores_the_default_split_sizes_and_frames(self):
         default = rects(Sim(40, 140).model)
@@ -756,7 +720,7 @@ class ZoomResetTests(unittest.TestCase):
                 self.assertNotEqual(rects(sim.model), default)
                 sim.keys(P + b"=")
                 self.assertEqual(rects(sim.model), default)
-                self.assertEqual(len(rects(sim.model)), 3, "reset must leave zoom too")
+                self.assertEqual(len(rects(sim.model)), 2, "reset must leave zoom too")
                 sent_matches_drawn(self, sim)
 
     def test_reset_on_the_default_layout_is_harmless(self):
@@ -833,7 +797,7 @@ class PtyBase(unittest.TestCase):
         self.addCleanup(ui.close)
         self.assertTrue(self.server.attached.wait(10), ui.screen_text())
         self.assertTrue(ui.wait_text("focus:", 10), ui.screen_text())
-        self.assertTrue(settled(ui, lambda b: len(b) == 3), ui.screen_text())
+        self.assertTrue(settled(ui, lambda b: len(b) == 2), ui.screen_text())
         return ui
 
     def resize_frames(self) -> dict[str, tuple[int, int]]:
@@ -844,18 +808,16 @@ class PtyBase(unittest.TestCase):
 
     def grab_points(self, ui: UiPty):
         boxes = drawn(ui)
-        self.assertEqual(len(boxes), 3, ui.screen_text())
-        (mt, ml, mh, mw), (wt, wl, wh, ww), (ht, hl, hh, hw) = boxes[0], boxes[1], boxes[2]
-        if boxes[0][1] > boxes[1][1]:  # sorted by (top,left): manager then worker on the same top row
-            raise AssertionError(boxes)
-        return {"vx": ml + mw, "vy": mt + 1 + mh // 2, "hx": hl + hw // 2, "hy": ht + 1, "boxes": boxes}
+        self.assertEqual(len(boxes), 2, ui.screen_text())
+        host = boxes[1]
+        return {"hx": self.COLS // 2, "hy": host[0] + 1, "boxes": boxes}
 
     def server_matches_screen(self, ui: UiPty) -> None:
         names = ("manager_omp", "worker_omp", "host_shell")
 
         def state():
             boxes = drawn(ui)
-            want = {n: (b[2] - 2, b[3] - 2) for n, b in zip(names, boxes)} if len(boxes) == 3 else None
+            want = {n: inner(b) for n, b in zip(names, (boxes[0], boxes[0], boxes[1]))} if len(boxes) == 2 else None
             got = self.resize_frames()
             return want, {n: got.get(n) for n in names}
 
@@ -874,31 +836,22 @@ class PtyDragTests(PtyBase):
         self.assertTrue(start_model.clicks and start_model.wheel and start_model.motion,
                         f"mouse tracking must be on from the start (mode={start_model.mode} sgr={start_model.sgr})")
         mark = len(ui.output)
-        ui.send(sgr(PRESS, g["vx"], g["vy"]))
-        for i in range(1, 16):
-            ui.send(sgr(MOTION, g["vx"] - i, g["vy"]))
-            time.sleep(0.02)
-        ui.send(sgr(PRESS, g["vx"] - 15, g["vy"], release=True))
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] == before[0][3] - 15), ui.screen_text())
-        self.assertTrue(self.server.wait(lambda: self.resize_frames().get("manager_omp") == (before[0][2] - 2,
-                                                                                            before[0][3] - 17)))
         self.server_matches_screen(ui)
         self.assertEqual(self.server.payloads("input"), b"", "the drag typed something into a pane")
         self.assertEqual(self.server.of("focus"), [], "the drag changed focus")
-        # horizontal divider
         ui.send(sgr(PRESS, g["hx"], g["hy"]))
         for i in range(1, 6):
             ui.send(sgr(MOTION, g["hx"], g["hy"] + i))
             time.sleep(0.02)
         ui.send(sgr(PRESS, g["hx"], g["hy"] + 5, release=True))
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][2] == before[0][2] + 5), ui.screen_text())
-        self.assertTrue(self.server.wait(lambda: self.resize_frames().get("host_shell") == (before[2][2] - 2 - 5,
-                                                                                           before[2][3] - 2)))
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][2] == before[0][2] + 5), ui.screen_text())
+        self.assertTrue(self.server.wait(lambda: self.resize_frames().get("host_shell") == (before[1][2] - 2 - 5,
+                                                                                           before[1][3] - 2)))
         self.server_matches_screen(ui)
         ui.drain(0.3)
         self.assertEqual(OuterMouse.of(bytes(ui.output)).changes_after(mark), [],
                          "mouse modes were switched during/after divider drags")
-        assert_mouse_reporting_on(self, ui.output, "after two divider drags")
+        assert_mouse_reporting_on(self, ui.output, "after divider drag")
         ui.send(P + b"q")
         self.assertTrue(ui.ui_done(), ui.screen_text())
         ui.drain(0.3)
@@ -917,7 +870,7 @@ class PtyDragTests(PtyBase):
         m = g["boxes"][0]
         ui.send(sgr(PRESS, m[1] + 6, m[0] + 3) + sgr(PRESS, m[1] + 6, m[0] + 3, release=True))  # interior click
         ui.send(sgr(64, m[1] + 6, m[0] + 3))  # wheel
-        ui.send(sgr(2, g["vx"], g["vy"]) + sgr(2, g["vx"], g["vy"], release=True))  # right click on a divider
+        ui.send(sgr(2, g["hx"], g["hy"]) + sgr(2, g["hx"], g["hy"], release=True))  # right click on a divider
         ui.drain(0.5)
         self.assertEqual(OuterMouse.of(bytes(ui.output)).changes_after(mark), [],
                          "mouse modes switched by layout keys / clicks / wheel")
@@ -938,8 +891,8 @@ class PtyDragTests(PtyBase):
                         "prefix m did not turn mouse tracking off")
         assert_mouse_off(self, ui.output, "after prefix m")
         mark = len(ui.output)
-        ui.send(sgr(PRESS, g["vx"], g["vy"]) + sgr(MOTION, g["vx"] + 9, g["vy"]) +
-                sgr(PRESS, g["vx"] + 9, g["vy"], release=True))
+        ui.send(sgr(PRESS, g["hx"], g["hy"]) + sgr(MOTION, g["hx"], g["hy"] + 9) +
+                sgr(PRESS, g["hx"], g["hy"] + 9, release=True))
         ui.drain(0.5)
         self.assertEqual([c for c in OuterMouse.of(bytes(ui.output)).changes_after(mark) if c[2]], [],
                          "a mouse mode was switched ON while capture is off")
@@ -953,11 +906,11 @@ class PtyDragTests(PtyBase):
         g = self.grab_points(ui)
         before = self.resize_frames()
         count_before = len(self.server.of("resize"))
-        ui.send(sgr(PRESS, g["vx"], g["vy"]))
-        burst = b"".join(sgr(MOTION, g["vx"] - (i % 30), g["vy"]) for i in range(1, 400))
+        ui.send(sgr(PRESS, g["hx"], g["hy"]))
+        burst = b"".join(sgr(MOTION, g["hx"], g["hy"] - (i % 30)) for i in range(1, 400))
         ui.send(burst)
-        ui.send(sgr(PRESS, g["vx"] - 20, g["vy"], release=True))
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] == g["boxes"][0][3] - 20), ui.screen_text())
+        ui.send(sgr(PRESS, g["hx"], g["hy"] - 8, release=True))
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][2] == g["boxes"][0][2] - 8), ui.screen_text())
         self.assertTrue(self.server.wait(lambda: self.resize_frames().get("manager_omp") is not None))
         ui.drain(0.6)
         manager = [f for f in self.server.of("resize")[count_before:] if f.header["pane"] == "manager_omp"]
@@ -972,8 +925,8 @@ class PtyDragTests(PtyBase):
         g = self.grab_points(ui)
         ui.drain(0.3)
         assert_mouse_reporting_on(self, ui.output, "at start")
-        ui.send(sgr(PRESS, g["vx"], g["vy"]) + sgr(MOTION, g["vx"] - 6, g["vy"]))
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] == g["boxes"][0][3] - 6),
+        ui.send(sgr(PRESS, g["hx"], g["hy"]) + sgr(MOTION, g["hx"], g["hy"] - 6))
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][2] == g["boxes"][0][2] - 6),
                         "the drag never started (divider did not follow the mouse)")
         pid = ui.ui_pid()
         self.assertIsNotNone(pid)
@@ -1030,7 +983,7 @@ class PtyDragTests(PtyBase):
     def test_second_press_without_release_does_not_leave_drag_mode_on(self):
         ui = self.start_ui()
         g = self.grab_points(ui)
-        ui.send(sgr(PRESS, g["vx"], g["vy"]) + sgr(PRESS, g["vx"] + 3, g["vy"]) + sgr(MOTION + 3, g["vx"] + 5, g["vy"]))
+        ui.send(sgr(PRESS, g["hx"], g["hy"]) + sgr(PRESS, g["hx"], g["hy"] + 3) + sgr(MOTION + 3, g["hx"], g["hy"] + 5))
         ui.send(P + b"q")
         self.assert_drag_mode_closed(ui, need_on=False)  # the whole sequence may be handled inside one read
 
@@ -1039,17 +992,17 @@ class PtyLayoutKeysTests(PtyBase):
     def test_prefix_arrows_zoom_and_reset_on_the_real_screen(self):
         ui = self.start_ui()
         first = drawn(ui)
-        ui.send(P + LEFT)
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] < first[0][3]), ui.screen_text())
-        ui.send(LEFT + LEFT)
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] <= first[0][3] - 6), ui.screen_text())
+        ui.send(P + UP)
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][2] < first[0][2]), ui.screen_text())
+        ui.send(UP + UP)
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][2] <= first[0][2] - 3), ui.screen_text())
         self.server_matches_screen(ui)
         ui.send(P + b"z")
         self.assertTrue(settled(ui, lambda b: b == [(2, 0, self.ROWS - 3, self.COLS)]), ui.screen_text())
         self.assertTrue(self.server.wait(lambda: self.resize_frames().get("manager_omp") ==
                                          (self.ROWS - 3 - 2, self.COLS - 2)))
         ui.send(P + b"z")
-        self.assertTrue(settled(ui, lambda b: len(b) == 3), ui.screen_text())
+        self.assertTrue(settled(ui, lambda b: len(b) == 2), ui.screen_text())
         self.server_matches_screen(ui)
         ui.send(P + b"=")
         self.assertTrue(settled(ui, lambda b: b == first), ui.screen_text())
@@ -1060,12 +1013,12 @@ class PtyLayoutKeysTests(PtyBase):
 
     def test_window_resize_keeps_the_custom_ratio_on_the_real_screen(self):
         ui = self.start_ui()
-        ui.send(P + LEFT + LEFT * 12)
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] < 66), ui.screen_text())
-        ratio = drawn(ui)[0][3] / self.COLS
+        ui.send(P + UP + UP * 12)
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][2] < 14), ui.screen_text())
+        ratio = drawn(ui)[0][2] / (self.ROWS - 3)
         ui.resize(50, 200)
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[2][3] == 200), ui.screen_text())
-        self.assertAlmostEqual(drawn(ui)[0][3] / 200, ratio, delta=0.03)
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[1][3] == 200), ui.screen_text())
+        self.assertAlmostEqual(drawn(ui)[0][2] / (50 - HEADER - FOOTER), ratio, delta=0.03)
         self.server_matches_screen(ui)
         ui.send(P + b"q")
         self.assertTrue(ui.ui_done(), ui.screen_text())
@@ -1104,7 +1057,7 @@ class PtyLayoutFileTests(PtyBase):
                 boxes = drawn(ui)
                 if default is None:
                     default = boxes
-                self.assertEqual(len(boxes), 3, f"{name}: UI did not come up with the three panes")
+                self.assertEqual(len(boxes), 2, f"{name}: UI did not come up with the agent and shell")
                 self.assertEqual(boxes, default, f"{name}: a bad layout file changed the geometry")
                 self.server_matches_screen(ui)
                 ui.send(P + b"q")
@@ -1115,7 +1068,7 @@ class PtyLayoutFileTests(PtyBase):
         self.layout_file.write_text(json.dumps({"version": 1, "col_ratio": 0.3, "row_ratio": 0.6, "zoom": False}))
         ui = self.start_ui()
         boxes = drawn(ui)
-        self.assertAlmostEqual(boxes[0][3] / self.COLS, 0.3, delta=0.03)
+        self.assertEqual(boxes[0][3], self.COLS, "legacy column ratio must not narrow an agent tab")
         self.assertAlmostEqual(boxes[0][2] / (self.ROWS - 3), 0.6, delta=0.06)
         self.server_matches_screen(ui)
         ui.send(P + b"q")
@@ -1123,22 +1076,22 @@ class PtyLayoutFileTests(PtyBase):
 
     def test_symlink_layout_file_is_not_followed_for_reading_or_writing(self):
         victim = self.work / "victim.json"
-        victim.write_text(json.dumps({"version": 1, "col_ratio": 0.25, "row_ratio": 0.5, "zoom": False}))
+        victim.write_text(json.dumps({"version": 1, "col_ratio": 0.25, "row_ratio": 0.75, "zoom": False}))
         victim_bytes = victim.read_bytes()
         os.symlink(victim, self.layout_file)
         ui = self.start_ui()
         default = drawn(ui)
-        self.assertAlmostEqual(default[0][3] / self.COLS, 0.5, delta=0.02, msg="a symlinked layout file was read")
-        ui.send(P + LEFT + LEFT)
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] < default[0][3]), ui.screen_text())
+        self.assertAlmostEqual(default[0][2] / (self.ROWS - 3), 0.5, delta=0.02, msg="a symlinked layout file was read")
+        ui.send(P + UP + UP)
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][2] < default[0][2]), ui.screen_text())
         ui.send(P + b"q")
         self.assertTrue(ui.ui_done(), ui.screen_text())
         self.assertEqual(victim.read_bytes(), victim_bytes, "the layout was written through a symlink")
 
     def test_layout_change_is_persisted_atomically_with_mode_0600(self):
         ui = self.start_ui()
-        ui.send(P + LEFT + LEFT * 6)
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] <= 60), ui.screen_text())
+        ui.send(P + UP + UP * 6)
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][2] <= 14), ui.screen_text())
         ui.send(P + b"q")
         self.assertTrue(ui.ui_done(), ui.screen_text())
         self.assertTrue(self.layout_file.exists(), "no ui-layout.json next to the UI socket")
@@ -1155,14 +1108,14 @@ class PtyLayoutFileTests(PtyBase):
         ui2 = UiPty(server2.path, self.work, rows=self.ROWS, cols=self.COLS)
         self.addCleanup(ui2.close)
         self.assertTrue(server2.attached.wait(10))
-        self.assertTrue(settled(ui2, lambda b: len(b) == 3 and b[0][3] <= 60), ui2.screen_text())
+        self.assertTrue(settled(ui2, lambda b: len(b) == 2 and b[0][2] <= 14), ui2.screen_text())
         ui2.send(P + b"q")
 
     def test_reset_is_persisted_as_the_default(self):
         ui = self.start_ui()
         default = drawn(ui)
-        ui.send(P + LEFT + LEFT * 6)
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] < default[0][3]))
+        ui.send(P + UP + UP * 6)
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][2] < default[0][2]))
         ui.send(P + b"=")
         self.assertTrue(settled(ui, lambda b: b == default))
         ui.send(P + b"q")
@@ -1179,13 +1132,9 @@ class PtyLayoutFileTests(PtyBase):
 
 
 # -------------------------------------------------------------------- real entrypoint + real backend + stub OMP
-STUB = '''#!/usr/bin/env python3
-import os, sys, tty
-if "--version" in sys.argv:
-    print("omp/18.2.10"); sys.exit(0)
-role = os.environ.get("WORKBENCH_G3_ROLE", "?")
+STUB = AGENT_STUB_HEADER + '''role = os.environ.get("WORKBENCH_G3_ROLE", "?")
 tty.setraw(0)
-sys.stdout.write(f"STUB-OMP {role} ready\\r\\n> "); sys.stdout.flush()
+sys.stdout.write(f"STUB {role} ready\\r\\n> "); sys.stdout.flush()
 while True:
     data = os.read(0, 4096)
     if not data:
@@ -1229,13 +1178,14 @@ class RealEntrypointBase(unittest.TestCase):
         self.omp = self.root / "omp"
         self.omp.write_text(STUB)
         self.omp.chmod(0o755)
+        self.env = dict(ENV, HOME=str(self.root), WORKBENCH_PI=str(self.omp), OPENAI_API_KEY="fixture-only")
         self.data = self.root / "d"
         self.seen: dict[int, str] = {}
         self.leaked: list[int] = []
         self.addCleanup(self.stop_backend)
 
     def cli(self, *args, timeout=60):
-        return subprocess.run([sys.executable, "-c", MAIN, *args], env=ENV, cwd=self.root, capture_output=True,
+        return subprocess.run([sys.executable, "-c", MAIN, *args], env=self.env, cwd=self.root, capture_output=True,
                               text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 
     def wait_backend_reachable(self, deadline=30.0):
@@ -1277,7 +1227,7 @@ class RealEntrypointBase(unittest.TestCase):
         ui.rows, ui.cols = self.ROWS, self.COLS
         ui.process = subprocess.Popen(["/usr/bin/setsid", "--ctty", sys.executable, "-c", MAIN, "attach",
                                        "--data-dir", str(self.data)], stdin=slave, stdout=slave, stderr=slave,
-                                      env=ENV, close_fds=True)
+                                      env=self.env, close_fds=True)
         os.close(slave)
         ui.fd, ui.output = master, bytearray()
         ui.before_file = ui.after_file = ui.status_file = self.root / "unused"
@@ -1285,11 +1235,13 @@ class RealEntrypointBase(unittest.TestCase):
         return ui
 
     def ready(self, ui: UiPty) -> None:
-        self.assertTrue(ui.wait_for(lambda: "STUB-OMP manager ready" in ui.screen_text()
-                                    and "STUB-OMP worker ready" in ui.screen_text(), 30), ui.screen_text())
+        self.assertTrue(ui.wait_text("STUB manager ready", 30), ui.screen_text())
+        for tab, role in ((b"2", "worker"), (b"1", "manager")):
+            ui.send(bytes([PREFIX]) + tab)
+            self.assertTrue(ui.wait_for(lambda: f"STUB {role} ready" in ui.screen_text(), 30), ui.screen_text())
         self.seen.update(procs_naming(self.root))
         # the pane text can arrive before the host pane's bottom border is drawn: wait for the full frame
-        self.assertTrue(ui.wait_for(lambda: len(drawn(ui)) == 3, 15), ui.screen_text())
+        self.assertTrue(ui.wait_for(lambda: len(drawn(ui)) == 2, 15), ui.screen_text())
 
     def detach(self, ui: UiPty) -> None:
         ui.send(P + b"q")
@@ -1301,7 +1253,7 @@ class RealEntrypointBase(unittest.TestCase):
 
 class RealEntrypointLayoutTests(RealEntrypointBase):
     def start(self):
-        out = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "3")
+        out = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "20")
         self.assertIn("starting backend", out.stdout)
         self.wait_backend_reachable()
 
@@ -1317,9 +1269,9 @@ class RealEntrypointLayoutTests(RealEntrypointBase):
     def _stty_from_screen(ui: UiPty) -> tuple[int, int] | None:
         lines = ui.screen_text().split("\n")
         boxes = screen_boxes(lines)
-        if len(boxes) != 3:
+        if len(boxes) != 2:
             return None
-        top, left, height, width = boxes[2]
+        top, left, height, width = boxes[1]
         for row in lines[top + 1:top + height - 1][::-1]:
             m = re.fullmatch(r"(\d+) (\d+)\s*", row[left + 1:left + width - 1])
             if m:
@@ -1331,28 +1283,21 @@ class RealEntrypointLayoutTests(RealEntrypointBase):
         ui = self.attach_ui()
         self.ready(ui)
         default = drawn(ui)
-        self.assertEqual(len(default), 3, ui.screen_text())
-        # drag both dividers with the mouse
-        vx, vy = default[0][1] + default[0][3], default[0][0] + 1 + default[0][2] // 2
-        hx, hy = default[2][1] + default[2][3] // 2, default[2][0] + 1
-        ui.send(sgr(PRESS, vx, vy))
-        for i in range(1, 25):
-            ui.send(sgr(MOTION, vx - i, vy))
-            time.sleep(0.02)
-        ui.send(sgr(PRESS, vx - 24, vy, release=True))
+        self.assertEqual(len(default), 2, ui.screen_text())
+        hx, hy = self.COLS // 2, default[1][0] + 1
         ui.send(sgr(PRESS, hx, hy))
         for i in range(1, 5):
             ui.send(sgr(MOTION, hx, hy - i))
             time.sleep(0.02)
         ui.send(sgr(PRESS, hx, hy - 4, release=True))
-        want_w, want_h = default[0][3] - 24, default[0][2] - 4
-        self.assertTrue(settled(ui, lambda b: len(b) == 3 and b[0][3] == want_w and b[0][2] == want_h, 15),
+        want_w, want_h = self.COLS, default[0][2] - 4
+        self.assertTrue(settled(ui, lambda b: len(b) == 2 and b[0][3] == want_w and b[0][2] == want_h, 15),
                         ui.screen_text())
         moved = drawn(ui)
         ui.send(P + b"3")
         self.assertTrue(ui.wait_text("focus: HOST SHELL", 15), ui.screen_text())
         got = self.host_stty(ui)
-        self.assertEqual(got, (moved[2][2] - 2, moved[2][3] - 2), "the real host shell size != drawn host pane")
+        self.assertEqual(got, (moved[1][2] - 2, moved[1][3] - 2), "the real host shell size != drawn host pane")
         self.detach(ui)
         layout_file = self.data / "ui-layout.json"
         self.assertTrue(layout_file.exists(), "no <data dir>/ui-layout.json after detach")
@@ -1361,12 +1306,12 @@ class RealEntrypointLayoutTests(RealEntrypointBase):
         self.assertEqual([p.name for p in self.data.iterdir() if p.name.startswith(".ui-layout")], [])
         # reattach: same geometry, same real shell size
         ui2 = self.attach_ui()
-        self.assertTrue(ui2.wait_for(lambda: len(drawn(ui2)) == 3, 30), ui2.screen_text())
+        self.assertTrue(ui2.wait_for(lambda: len(drawn(ui2)) == 2, 30), ui2.screen_text())
         self.assertTrue(settled(ui2, lambda b: b == moved, 15), f"{drawn(ui2)} != {moved}\n{ui2.screen_text()}")
         ui2.send(P + b"3")
         self.assertTrue(ui2.wait_text("focus: HOST SHELL", 15), ui2.screen_text())
         got2 = self.host_stty(ui2)
-        self.assertEqual(got2, (moved[2][2] - 2, moved[2][3] - 2), "reattached shell does not have the stored size")
+        self.assertEqual(got2, (moved[1][2] - 2, moved[1][3] - 2), "reattached shell does not have the stored size")
         # zoom persists too
         ui2.send(P + b"z")
         self.assertTrue(settled(ui2, lambda b: len(b) == 1), ui2.screen_text())
@@ -1378,7 +1323,7 @@ class RealEntrypointLayoutTests(RealEntrypointBase):
         self.assertTrue(settled(ui3, lambda b: b == default, 15), f"{drawn(ui3)} != {default}")
         self.detach(ui3)
         ui4 = self.attach_ui()
-        self.assertTrue(ui4.wait_for(lambda: len(drawn(ui4)) == 3, 30), ui4.screen_text())
+        self.assertTrue(ui4.wait_for(lambda: len(drawn(ui4)) == 2, 30), ui4.screen_text())
         self.assertTrue(settled(ui4, lambda b: b == default, 15), "reset was not persisted")
         self.detach(ui4)
         self.assertEqual(self.cli("status", "--data-dir", str(self.data), "--json").returncode, 0)
@@ -1391,11 +1336,11 @@ class RealEntrypointLayoutTests(RealEntrypointBase):
         ui = self.attach_ui()
         self.ready(ui)
         boxes = drawn(ui)
-        self.assertEqual(len(boxes), 3, ui.screen_text())
-        self.assertLessEqual(abs(boxes[0][3] - boxes[1][3]), 1, "corrupt file changed the default split")
+        self.assertEqual(len(boxes), 2, ui.screen_text())
+        self.assertLessEqual(abs(boxes[0][2] - boxes[1][2]), 2, "corrupt file changed the default height")
         ui.send(P + b"3")
         self.assertTrue(ui.wait_text("focus: HOST SHELL", 15), ui.screen_text())
-        self.assertEqual(self.host_stty(ui), (boxes[2][2] - 2, boxes[2][3] - 2))
+        self.assertEqual(self.host_stty(ui), (boxes[1][2] - 2, boxes[1][3] - 2))
         self.detach(ui)
         self.assertEqual(self.cli("status", "--data-dir", str(self.data), "--json").returncode, 0)
         self.stop_backend()

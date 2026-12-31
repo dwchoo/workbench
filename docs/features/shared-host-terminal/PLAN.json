@@ -1,0 +1,311 @@
+{
+  "schema_version": 1,
+  "feature_id": "shared-host-terminal",
+  "revision": "p1",
+  "source_brief": {
+    "path": "BRIEF.md",
+    "revision": "b1"
+  },
+  "spec": {
+    "path": "SPEC.md",
+    "revision": "s1"
+  },
+  "scheduling": {
+    "max_open_child_threads": 4,
+    "max_parallel_writer_workspaces": 1,
+    "workspace_policy": "serial",
+    "dependency_gate": "integrated_and_validated",
+    "on_unavailable_isolation": "serial_with_disclosure"
+  },
+  "tickets": [
+    {
+      "id": "T01",
+      "path": "tickets/T01.md",
+      "kind": "implementation",
+      "depends_on": [],
+      "dependency_reasons": {},
+      "acceptance_ids": [
+        "AC-T01"
+      ],
+      "deliverable": "포커스",
+      "write_scope_hint": [
+        "src/workbench/ui/product/**",
+        "tests/ui/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "worker": "worker"
+    },
+    {
+      "id": "T02",
+      "path": "tickets/T02.md",
+      "kind": "implementation",
+      "depends_on": [],
+      "dependency_reasons": {},
+      "acceptance_ids": [
+        "AC-T02"
+      ],
+      "deliverable": "로컬 명령 수명",
+      "write_scope_hint": [
+        "src/workbench/backend/**",
+        "src/workbench/terminal/**",
+        "tests/backend/**",
+        "tests/terminal/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "worker": "worker"
+    },
+    {
+      "id": "T03",
+      "path": "tickets/T03.md",
+      "kind": "implementation",
+      "depends_on": [
+        "T01"
+      ],
+      "dependency_reasons": {
+        "T01": "포커스 검증 결과를 사용한다."
+      },
+      "acceptance_ids": [
+        "AC-T03"
+      ],
+      "deliverable": "숨긴 커서",
+      "write_scope_hint": [
+        "src/workbench/ui/product/**",
+        "tests/ui/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "worker": "worker"
+    },
+    {
+      "id": "T04",
+      "path": "tickets/T04.md",
+      "kind": "implementation",
+      "depends_on": [
+        "T02"
+      ],
+      "dependency_reasons": {
+        "T02": "로컬 명령 수명 검증 결과를 사용한다."
+      },
+      "acceptance_ids": [
+        "AC-T04"
+      ],
+      "deliverable": "Host 입력 복구",
+      "write_scope_hint": [
+        "src/workbench/backend/**",
+        "src/workbench/terminal/**",
+        "tests/backend/**",
+        "tests/terminal/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "worker": "worker"
+    },
+    {
+      "id": "T05",
+      "path": "tickets/T05.md",
+      "kind": "implementation",
+      "depends_on": [
+        "T01",
+        "T04"
+      ],
+      "dependency_reasons": {
+        "T01": "포커스 검증 결과를 사용한다.",
+        "T04": "Host 입력 복구 검증 결과를 사용한다."
+      },
+      "acceptance_ids": [
+        "AC-T05"
+      ],
+      "deliverable": "개입 팝업과 상태 안내",
+      "write_scope_hint": [
+        "src/workbench/ui/product/**",
+        "tests/ui/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "worker": "worker"
+    },
+    {
+      "id": "T20",
+      "path": "tickets/T20.md",
+      "kind": "probe",
+      "depends_on": [],
+      "dependency_reasons": {},
+      "acceptance_ids": [
+        "AC-T20"
+      ],
+      "deliverable": "SSH 세션 실험",
+      "write_scope_hint": [
+        "tests/terminal/**",
+        "tools/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "worker": "worker"
+    },
+    {
+      "id": "P1-G",
+      "path": "tickets/P1-G.md",
+      "kind": "integration_verification",
+      "depends_on": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T20"
+      ],
+      "dependency_reasons": {
+        "T01": "포커스 검증 결과를 사용한다.",
+        "T02": "로컬 명령 수명 검증 결과를 사용한다.",
+        "T03": "숨긴 커서 검증 결과를 사용한다.",
+        "T04": "Host 입력 복구 검증 결과를 사용한다.",
+        "T05": "개입 팝업과 상태 안내 검증 결과를 사용한다.",
+        "T20": "SSH 세션 실험 검증 결과를 사용한다."
+      },
+      "acceptance_ids": [
+        "AC-P1-G"
+      ],
+      "deliverable": "통합 검증",
+      "write_scope_hint": [
+        "tests/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "owner": "root"
+    }
+  ],
+  "gate_items": [
+    {
+      "id": "G-T01",
+      "owner_ticket": "T01",
+      "acceptance_ids": [
+        "AC-T01"
+      ],
+      "requires_tickets": [
+        "T01"
+      ],
+      "required_evidence_level": "fixture",
+      "check": "tracking on/off에서 왼쪽 클릭 즉시 대상에만 문자·Enter·붙여넣기 전달. 앱 press/release 1회, 휠·drag·resize·입력권 보호와 낡은 상태 회귀 확인."
+    },
+    {
+      "id": "G-T02",
+      "owner_ticket": "T02",
+      "acceptance_ids": [
+        "AC-T02"
+      ],
+      "requires_tickets": [
+        "T02"
+      ],
+      "required_evidence_level": "runtime",
+      "check": "수동 반환·인수 후 10~20초 countdown을 최초 실행과 대조한다. 미전송과 미확인, 실제 시작·종료·stop·입력 복귀를 분리하고 재현된 결함을 고친다. 다음 명령은 한 번만 보낸다."
+    },
+    {
+      "id": "G-T03",
+      "owner_ticket": "T03",
+      "acceptance_ids": [
+        "AC-T03"
+      ],
+      "requires_tickets": [
+        "T01",
+        "T03"
+      ],
+      "required_evidence_level": "runtime",
+      "check": "Pi·OMP의 숨긴 커서 위치를 실제 입력창에 맞춘다. 스크롤·메뉴·종료 예외를 유지하고 ㄱ → 가 → 갈을 resize·출력·포커스 전환과 함께 확인한다."
+    },
+    {
+      "id": "G-T04",
+      "owner_ticket": "T04",
+      "acceptance_ids": [
+        "AC-T04"
+      ],
+      "requires_tickets": [
+        "T02",
+        "T04"
+      ],
+      "required_evidence_level": "runtime",
+      "check": "깨끗한 유휴 프롬프트에서 일반 실행하고 정상 종료 뒤 사용자 입력을 복구한다. 미입력 줄·대기 입력·수동 인수·기존 실험 제어권을 보호한다."
+    },
+    {
+      "id": "G-T05",
+      "owner_ticket": "T05",
+      "acceptance_ids": [
+        "AC-T05"
+      ],
+      "requires_tickets": [
+        "T01",
+        "T04",
+        "T05"
+      ],
+      "required_evidence_level": "runtime",
+      "check": "에이전트 실행 중 첫 일반 입력에 클릭 가능한 예/아니요를 표시한다. 확인 대상 재검증, 취소와 지연 응답, 단독 Ctrl+C, 키 누출 금지, 입력 보류 이유와 복구 조작을 검증한다."
+    },
+    {
+      "id": "G-T20",
+      "owner_ticket": "T20",
+      "acceptance_ids": [
+        "AC-T20"
+      ],
+      "requires_tickets": [
+        "T20"
+      ],
+      "required_evidence_level": "runtime",
+      "check": "기존 원격 셸의 PID·cwd·변수, 입력 가능 여부, 부분 전송·Enter 전후 단절 시 로컬 오입력과 다음 줄을 대조한다. T23 단절 실험만 포함한다. 보장이 없으면 직접 쓰기를 열지 않는다."
+    },
+    {
+      "id": "G-P1-G",
+      "owner_ticket": "P1-G",
+      "acceptance_ids": [
+        "AC-P1-G"
+      ],
+      "requires_tickets": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T20",
+        "P1-G"
+      ],
+      "required_evidence_level": "runtime",
+      "check": "결합된 UI·명령·입력 회귀를 확인하고 실험과 실제 GUI 증거의 한계를 분리한다."
+    }
+  ],
+  "requirements_identity": "42ab5ac714d48ceb1c6058cef5943560680803bf8770d9c2c1dcfedf5d407157"
+}

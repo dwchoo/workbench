@@ -138,7 +138,7 @@ SECRET_NAME = re.compile(r"(?i)(token|secret|passw(?:or)?d|api_?key|access_?key|
 _ASSIGNMENT = re.compile(r"(?<![A-Za-z0-9_$])([A-Za-z_][A-Za-z0-9_]*)=(\S+)")
 # Task Inbox (TI-11): ``request_id`` links the Task to the reviewed request before anything reaches the worker.
 _TO_WORKER_KEYS = frozenset({"task_id", "kind", "message", "spec", "run", "cancel", "analysis", "commands",
-                             "request_id"})
+                             "request_id", "shell_id"})
 # C-D69 (6): the exact shell commands of a work Task, written by the manager (alternatives are more entries)
 COMMANDS_MAX = 32
 _TO_MANAGER_KEYS = frozenset({"kind", "message", "task_id", "in_reply_to", "requires_code_change", "reason",
@@ -515,6 +515,11 @@ def validate_arguments(tool: str, args: object) -> list[str]:
                       "or null for a new Task" if tool == "to_worker"
                       else "task_id: must be the canonical UUID of your active Task, or null")
     if tool == "to_worker":
+        if "shell_id" in args:
+            if args["shell_id"] != "main" and not _is_uuid(args["shell_id"]):
+                errors.append("shell_id: expected main or a canonical tab UUID")
+            if args.get("kind") != "work" or args.get("request_id"):
+                errors.append("shell_id: only direct work Tasks may select a tab")
         if "run" in args and not isinstance(args["run"], bool):
             errors.append("run: must be true (re-run the experiment), false or null")
         if "analysis" in args:

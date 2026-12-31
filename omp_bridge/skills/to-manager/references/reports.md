@@ -5,7 +5,7 @@
 - When the Task message lists `commands` (with `commands_rule`): run them exactly as given with `terminal`, one per call, in order; use an alternative entry only as the message says. Never write, change, split or combine commands for such a Task: Workbench refuses any other command (`not_in_task_commands`). Report a short summary of the results (key values, failures); Workbench attaches the commands run (`commands_run`) to your `done`/`blocked` report, so do not paste commands or scripts back.
 - The Task message shows `analysis` and `analysis_rule`. With `summary` (default): report facts plus a short summary-level analysis only. Analyse in detail only when the Task says `analysis: detailed`.
 - Report: what you ran, the key output, failures/missing items; enough factual detail, no length limit, but no extra investigation or conclusions beyond a summary.
-- One `to_manager` `message` holds 8192 characters; a longer one is rejected. The report itself has no length limit: prefer a concise final report and point to the log or file path that holds full details (for example the `log_path` of a `terminal` command). Only if the Manager explicitly requests the full body, split longer factual output into several `progress` reports before the final `done`.
+- One `to_manager` `message` holds 8192 characters; a longer one is rejected. The report itself has no length limit: prefer a concise final report based on live or in-memory output; say what was missing or truncated and do not point to archived terminal paths. Only if the Manager requests the full available body, split longer in-memory output into several `progress` reports before the final `done`. Use `workbench_logs` only when the user explicitly requests archival lookup; never use `read` or `bash` to bypass that rule.
 - Execute with your own tools (read; run commands with `terminal`) and stay inside the paths the Task allows; never write or edit code or scripts (the manager writes them). If you need more, ask with `to_manager` (`request`: `goal` and `paths`); the manager decides.
 - Do not push, merge or publish. Never put environment variable values or secrets in reports.
 - Answer a manager question with `to_manager` `kind: answer` and `in_reply_to` set to its `workbench_message_id`.
@@ -17,7 +17,7 @@
 - Report to the manager with the `to_manager` tool. Send every field; set each one you do not use to null:
   - `kind`: `progress` (explicitly requested status or new actionable issue), `done` (Task finished), `blocked` (cannot continue; give `reason`), `answer` (reply to a direct manager question), `report` (other actionable information).
   - `message` (required): what ran, what happened, what you checked and its result.
-  - `task_id`: the Task this belongs to.
+  - `task_id`: the exact Task from the assignment. Required for tab-bound work; report each Task separately even when commands are running concurrently.
   - `in_reply_to`: the `workbench_message_id` of the manager message you answer; otherwise null.
   - `requires_code_change`: `true` only when the result needs a code change (then give `reason`); otherwise null.
   - `reason`: why you are blocked or need a code change; otherwise null.

@@ -3,7 +3,7 @@
 Expectations were drafted from DECISIONS C-D63 and the UI worker's required_behavior before the implementation was
 read:
 
-* ``Ctrl-] k`` in every IME-neutral form (letter, Ctrl-k, jamo ㅏ alone or with the IME's Space commit, the command
+* ``Ctrl-] Ctrl-k`` in every IME-neutral form (letter, Ctrl-k, jamo ㅏ alone or with the IME's Space commit, the command
   menu) opens a confirmation modal; while it is open nothing reaches any pane, whatever pane has focus;
 * only the k forms (k, Ctrl-k, ㅏ, prefix k) confirm and send exactly one ``kill_pane{pane: host_shell}``; every other
   input cancels (Esc, Enter, other keys, Hangul, paste - even one containing ``k`` - mouse click, wheel, resize) and
@@ -40,11 +40,10 @@ PASTE = b"\x1b[200~%s\x1b[201~"
 JAMO_K = "ㅏ".encode()
 KILL_TEXT = "host terminal을 강제 종료합니다. 실행 중인 process가 모두 종료됩니다."
 WARNING = "manager가 사용 중입니다 — 진행 중인 명령은 결과 불명으로 남습니다"
-OPEN_FORMS = {"prefix_k": P + b"k", "prefix_ctrl_k": P + b"\x0b", "prefix_jamo": P + JAMO_K,
-              "prefix_jamo_space": P + JAMO_K + b" ", "menu_ctrl_k": [P + b" ", b"\x0b"]}
+OPEN_FORMS = {"prefix_k": P + b"K", "prefix_ctrl_k": P + b"\x0b", "menu_ctrl_k": [P + b" ", b"\x0b"]}
 CONFIRM_FORMS = {"k": b"k", "K": b"K", "ctrl_k": b"\x0b", "jamo": JAMO_K, "jamo_space": JAMO_K + b" ",
-                 "prefix_k": P + b"k", "prefix_ctrl_k": P + b"\x0b", "prefix_jamo": P + JAMO_K}
-CANCEL_FORMS = {"esc": b"\x1b", "enter": b"\r", "lf": b"\n", "y": b"y", "j": b"j", "space": b" ", "ctrl_c": b"\x03",
+                 "prefix_k": P + b"K", "prefix_ctrl_k": P + b"\x0b"}
+CANCEL_FORMS = {"prefix_nav": P + b"k", "prefix_jamo": P + JAMO_K, "esc": b"\x1b", "enter": b"\r", "lf": b"\n", "y": b"y", "j": b"j", "space": b" ", "ctrl_c": b"\x03",
                 "digit": b"1", "q": b"q", "tab": b"\t", "up": b"\x1b[A", "backspace": b"\x7f",
                 "hangul_syllable": "한".encode(), "other_jamo": "ㅇ".encode(), "alt_k": b"\x1bk",
                 "paste_with_k": PASTE % b"k", "paste_text": PASTE % b"rm -rf x\r",
@@ -108,7 +107,7 @@ class KillConfirmTests(unittest.TestCase):
     def test_split_reads_confirm_only_with_the_k_alone_and_bytes_after_the_k_in_the_same_read_cancel(self):
         # root-adjudication-p27-cd63-r3 (review R3): a confirming read is exactly one confirm key.
         m, s = make()
-        for part in (P, b"k"):
+        for part in (P, b"K"):
             m.handle_input(part, now=0.0)
             m.flush_input(now=0.5)
         self.assertTrue(m.kill_confirm_open)
@@ -118,7 +117,7 @@ class KillConfirmTests(unittest.TestCase):
         self.assertEqual(pane_frames(s), [], "keys typed after the k reached a pane")
         # The same opener, then k arriving alone in its own read: confirms exactly once.
         m3, s3 = make()
-        for part in (P, b"k"):
+        for part in (P, b"K"):
             m3.handle_input(part, now=0.0)
             m3.flush_input(now=0.5)
         self.assertTrue(m3.kill_confirm_open)
@@ -126,7 +125,7 @@ class KillConfirmTests(unittest.TestCase):
         self.assertEqual([k[:3] for k in s3.of("kill_pane")], [("kill_pane", {"pane": "host_shell"}, b"")])
         self.assertEqual(pane_frames(s3), [])
         m2, s2 = make()
-        feed(m2, P + b"kk")  # both keys in one read: open and confirm
+        feed(m2, P + b"Kk")  # both keys in one read: open and confirm
         self.assertEqual(len(s2.of("kill_pane")), 1)
         self.assertEqual(pane_frames(s2), [])
 
@@ -134,7 +133,7 @@ class KillConfirmTests(unittest.TestCase):
         for name, data in CANCEL_FORMS.items():
             with self.subTest(cancel=name):
                 m, s = make()
-                t = feed(m, P + b"k")
+                t = feed(m, P + b"K")
                 t = feed(m, data, t)
                 self.assertFalse(m.kill_confirm_open, f"{name} did not cancel")
                 self.assertEqual(s.of("kill_pane"), [], f"{name} confirmed the kill")
@@ -164,13 +163,13 @@ class KillConfirmTests(unittest.TestCase):
         t = feed(m, JAMO_K + b"k" + b"\x0b", t)
         self.assertFalse(m.kill_confirm_open)
         self.assertEqual(s.of("kill_pane"), [])
-        feed(m, P + b"k", t)  # the prefix still opens it from scroll mode, and nothing is sent
+        feed(m, P + b"K", t)  # the prefix still opens it from scroll mode, and nothing is sent
         self.assertTrue(m.kill_confirm_open)
         self.assertEqual((s.of("kill_pane"), pane_frames(s)), ([], []))
 
     def test_a_lone_prefix_keeps_the_confirmation_until_the_next_key_decides(self):
         m, s = make()
-        t = feed(m, P + b"k")
+        t = feed(m, P + b"K")
         t = feed(m, P, t)
         self.assertTrue(m.kill_confirm_open)
         feed(m, b"x", t)
@@ -179,14 +178,14 @@ class KillConfirmTests(unittest.TestCase):
 
     def test_a_window_resize_cancels_the_confirmation(self):
         m, s = make()
-        feed(m, P + b"k")
+        feed(m, P + b"K")
         m.resize(44, 160)
         self.assertFalse(m.kill_confirm_open, "a resize did not cancel the confirmation")
         self.assertEqual((s.of("kill_pane"), pane_frames(s)), ([], []))
 
     def test_a_resize_never_confirms_and_nothing_reaches_a_pane(self):
         m, s = make()
-        t = feed(m, P + b"k")
+        t = feed(m, P + b"K")
         m.resize(44, 160)
         m.resize(20, 70)
         self.assertEqual((s.of("kill_pane"), pane_frames(s)), ([], []))
@@ -198,7 +197,7 @@ class KillConfirmTests(unittest.TestCase):
 
     def test_state_pushes_and_output_while_open_neither_close_nor_confirm_it(self):
         m, s = make()
-        feed(m, P + b"k")
+        feed(m, P + b"K")
         m.on_state(snap(owner="manager"))
         self.assertTrue(m.kill_confirm_open)
         self.assertIn(WARNING, m.kill_confirm_lines(), "the warning does not follow a state push")
@@ -223,13 +222,13 @@ class ManagerWarningTests(unittest.TestCase):
 class KillResultTests(unittest.TestCase):
     def confirmed(self, **kw):
         m, s = make(**kw)
-        feed(m, P + b"kk")
+        feed(m, P + b"Kk")
         rid = s.of("kill_pane")[0][3]
         return m, s, rid
 
     def test_a_pending_kill_is_not_repeated_and_the_result_is_shown(self):
         m, s, rid = self.confirmed()
-        feed(m, P + b"k", 5.0)
+        feed(m, P + b"K", 5.0)
         self.assertFalse(m.kill_confirm_open, "a second confirmation opened while the kill is pending")
         feed(m, b"k", 6.0)
         self.assertEqual(len(s.of("kill_pane")), 1)
@@ -238,7 +237,7 @@ class KillResultTests(unittest.TestCase):
                      "input_owner": "user", "manager_owned": False, "exit_status": -1})
         self.assertIn("강제 종료됨", m.notice)
         self.assertIn("Enter", m.notice)
-        feed(m, P + b"k", 7.0)
+        feed(m, P + b"K", 7.0)
         self.assertTrue(m.kill_confirm_open, "the confirmation cannot be opened again after the result")
 
     def test_survivors_are_mentioned(self):
@@ -255,7 +254,7 @@ class KillResultTests(unittest.TestCase):
                 self.assertIn(reason, m.notice)
                 self.assertIn(f"detail-{reason}", m.notice)
                 self.assertIn("강제 종료", m.notice)
-                feed(m, P + b"k", 9.0)
+                feed(m, P + b"K", 9.0)
                 self.assertTrue(m.kill_confirm_open, "a refused kill blocks the next confirmation")
 
 
@@ -304,7 +303,7 @@ class ExitedHostTests(unittest.TestCase):
 
     def test_kill_then_exited_state_then_enter_restarts(self):
         m, s = make(focus="manager_omp")
-        feed(m, P + b"kk")
+        feed(m, P + b"Kk")
         rid = s.of("kill_pane")[0][3]
         m.on_result({"id": rid, "ok": True, "pane": "host_shell", "killed": True, "survivors": []})
         snapshot = snap(focus="manager_omp")
@@ -320,7 +319,7 @@ class ExitedHostTests(unittest.TestCase):
 
 class MenuAndHelpTests(unittest.TestCase):
     def test_menu_has_the_kill_row_and_keeps_the_numbered_items(self):
-        self.assertEqual([item[0] for item in MENU_ITEMS], ["[", "z", "t", "c", "h", "r", "m", "=", "?", "q"],
+        self.assertEqual([item[0] for item in MENU_ITEMS], ["[", "z", "t", "c", "H", "r", "m", "=", "F1", "q"],
                          "the existing digit layout of the command menu changed")
         m, s = make()
         feed(m, P + b" ")
@@ -361,7 +360,7 @@ class ProductPtyKillTests(unittest.TestCase):
 
     def test_modal_cancel_confirm_and_restart_through_the_real_ui(self):
         ui, server = self.ui, self.server
-        ui.send(P + b"k")
+        ui.send(P + b"K")
         self.assertTrue(ui.wait_text(KILL_TEXT, 5), ui.screen_text())
         self.assertIn(WARNING, ui.screen_text())
         ui.send(b"x")

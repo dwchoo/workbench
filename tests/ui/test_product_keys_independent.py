@@ -49,7 +49,7 @@ def display(m, pane, data, seq=1):
 
 def cell(pane, col, row):
     """1-based terminal (x, y) of the 1-based pane-local interior cell (col, row), from the documented layout."""
-    top, left, _, _ = pane_boxes(40, 150)[pane]
+    top, left, _, _ = pane_boxes(40, 150, active_agent=pane)[pane]
     return left + 1 + col, top + 1 + row
 
 
@@ -82,7 +82,7 @@ class PassthroughTests(unittest.TestCase):
                 with self.subTest(pane=pane.value, event=name):
                     m, s = model()
                     feed_and_settle(m, bytes([PREFIX]) + pane_key.encode())
-                    for target in PaneId:  # over every pane, focused or not
+                    for target in m.visible_boxes():  # focused and unfocused visible panes
                         x, y = cell(target, 4, 2)
                         feed_and_settle(m, sgr(button, x, y, release), t=1.0)
                     self.assertEqual(s.of("input"), [], "a mouse report reached a pane without mouse tracking")
@@ -96,7 +96,12 @@ class PassthroughTests(unittest.TestCase):
                                                    ("press", 0, False, "0;{c};{r}M"),
                                                    ("release", 0, True, "0;{c};{r}m")):
                 with self.subTest(pane=pane.value, event=name):
+                    from independent_support_cw06 import snap
                     m, s = model()
+                    state = snap()
+                    state["panes"]["host_shell"]["session_id"] = SID
+                    m.apply_snapshot(state)
+                    m.set_focus(pane)
                     display(m, pane, b"\x1b[?1000h\x1b[?1006h")
                     col, row = 7, 3
                     x, y = cell(pane, col, row)
@@ -197,7 +202,7 @@ class FocusCommandTests(unittest.TestCase):
         kinds = {k for k, *_ in s.sent}
         self.assertEqual(kinds, {"focus"})
         self.assertEqual([f["pane"] for k, f, *_ in s.sent],
-                         ["manager_omp", "worker_omp", "host_shell", "manager_omp", "worker_omp", "host_shell"])
+                         ["manager_omp", "worker_omp", "host_shell", "manager_omp", "worker_omp", "manager_omp"])
 
     def test_detach_command_sets_quit_and_sends_no_shutdown(self):
         for key in (b"q", b"\x11"):  # C-D61: prefix q / Ctrl-q

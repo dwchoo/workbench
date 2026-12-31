@@ -365,6 +365,11 @@ class DetachedChildren:
         return result
 
 
+class _PrimaryDisplay(DisplayChunk):
+    """Live PTY bytes that must never enter shared attachments or a replay ring."""
+    primary_only = True
+
+
 class Pane:
     """Common sequence/replay/queue bookkeeping."""
 
@@ -380,8 +385,10 @@ class Pane:
         self.last_input_problem: str | None = None
 
     # -- display ---------------------------------------------------------
-    def _chunk(self, data: bytes) -> DisplayChunk:
+    def _chunk(self, data: bytes, *, primary_only=False) -> DisplayChunk:
         self.sequence += 1
+        if primary_only:
+            return _PrimaryDisplay(self.session_id, self.generation, self.pane_id, self.sequence, data)
         chunk = DisplayChunk(self.session_id, self.generation, self.pane_id, self.sequence, data)
         self._replay.append(chunk)
         self._replay_bytes += len(data)
@@ -669,9 +676,16 @@ class ShellPane(_OwnedSession, Pane):
         self.io_lock = threading.RLock()
         # Display bytes drained outside ``pump`` (for a run's raw log) wait here for the UI.
         self._display_backlog = bytearray()
+        self._primary_backlog = False
         self._taps: list[bytearray] = []
         # Set while Workbench types an approved run's start into the shell: user input is held.
         self.automation_hold: str | None = None
+        from workbench.backend.host_control import HostControl
+        self.host_control = HostControl()
+        self.inline_identity = self.remote = self.ssh_destination = self.job = None
+        self.jobs = {}
+        self.ssh_state = "closed"
+        self.disconnected = False
         # A restarted host shell (C-D63) streams under a new session id and a higher generation.
         self.generation = generation
         self.choice = choice
@@ -758,20 +772,125 @@ class ShellPane(_OwnedSession, Pane):
         with self.io_lock:
             return self._pump_locked()
 
+    def _foreground_ssh(self):
+        """Identify only the foreground SSH client in this PTY's own session, never its argv."""
+        try:
+            group = os.tcgetpgrp(self._master_fd)
+        except OSError:
+            group = self.state.get("foreground_group")
+        if type(group) is not int or group <= 0 or group == self.pid or not self._leader_proven():
+            return None
+        fields = _stat(group)
+        if not _live(fields) or len(fields) < 20 or int(fields[3]) != self.pid:
+            return None
+        try:
+            with open(f"/proc/{group}/comm", "rb") as stream:
+                if stream.read(32).strip() != b"ssh":
+                    return None
+        except OSError:
+            return None
+        return (group, fields[19])
+
+    def refresh_inline(self):
+        """Poll only under io_lock. A foreground ssh without a receiver is observation-only."""
+        try:
+            # The foreground group can change between the UI pump and bridge transmission.
+            refresh = getattr(self.shell, "_poll_inline_ssh", None)
+            if refresh is not None:
+                refresh()
+            endpoint = getattr(self.shell, "inline_ssh", None)
+            if endpoint is not None and refresh is None:
+                endpoint.poll()
+            destination = getattr(endpoint, "destination", None)
+            state = getattr(endpoint, "state", "closed")
+            if destination and state != "closed":
+                identity = ("control", endpoint.session_id, destination)
+            else:
+                foreground = self._foreground_ssh()
+                identity = ("foreground", *foreground) if foreground else None
+                endpoint = None
+                destination = None
+                state = "manual"
+        except (OSError, RuntimeError, ValueError):
+            identity, endpoint, destination, state = ("unverified",), None, None, "unknown"
+        if identity != self.inline_identity:
+            # The final SSH read can arrive after the receiver has disappeared.
+            self._primary_backlog = True
+            self.host_control.change_shell(*self.size)
+            self.inline_identity = identity
+            if self.job and self.job["status"] == "running":
+                self.job["status"] = "unknown"
+        self.remote = endpoint
+        self.ssh_destination = destination
+        self.ssh_state = state
+        return identity is not None
+
+    def ssh_info(self):
+        if not self.inline_identity:
+            return {}
+        supported = self.remote is not None
+        return dict(ssh_destination=self.ssh_destination, ssh_state=self.ssh_state,
+                    inline_ssh=True, is_remote=True, ssh_control="inline" if supported else "unavailable",
+                    **({} if supported else {"reason": "foreground_ssh_manual_only"}))
+
+    def _at_user_prompt(self) -> bool:
+        return (not self.inline_identity and not self._pending and self.error is None and self.state["input_owner"] == "user"
+                and self.state["parent_mode"] == "manual_prompt"
+                and self.state.get("foreground_group") == self.pid)
+
     def _take_display(self) -> bytes:
         """Drain the shell's display bytes once; copies go to every open tap (caller holds io_lock)."""
+        before = self.inline_identity
+        connected = self.refresh_inline()
         data = self.shell.display_bytes()
-        if data:
+        if data and (connected or before is not None):
+            self._primary_backlog = True
+        # The receiver alone knows which bytes belong to submitted manual commands.
+        # Drain before a new job, even while manual observation is disabled.
+        take_output = getattr(self.remote, "take_manual_output", None)
+        manual = take_output() if take_output else b""
+        job = self.job
+        if connected and job and job["status"] == "running":
+            remote = self.remote
+            if (not remote or remote.command_id != job["command_id"] or job["channel"] != self.inline_identity
+                    or remote.state not in ("running", "ready", "manual")):
+                job["status"] = "unknown"
+            elif remote.state == "manual" and remote.exit_code is None:
+                job["status"] = "rejected"
+            else:
+                # Before receiver acknowledgement or on manual takeover, PTY bytes can be user echo.
+                if data and not manual and remote.state != "manual" and getattr(remote, "_started", True):
+                    job["watch"].feed(data)
+                    with self.host_control.lock:
+                        if job["owner"] == "worker":
+                            self.host_control.worker_output.feed(data)
+                        if self.host_control.executor == "manager":
+                            self.host_control.manual.feed(data)
+                if remote.state in ("ready", "manual"):
+                    job["exit_code"] = remote.exit_code
+                    job["status"] = "exited" if type(remote.exit_code) is int else "unknown"
+        elif manual and before == self.inline_identity and self.ssh_state in ("manual", "ready"):
+            with self.host_control.lock:
+                control = self.host_control
+                control.manual.feed(manual, record=control.executor == "manager")
+        if data and not connected and before is None:
+            self.host_control.display(data, self._at_user_prompt())
             for tap in self._taps:
                 tap.extend(data)
         return data
+
+    def _display_chunks(self, data):
+        # Queued input and display taps can drain private bytes before the UI pump.
+        private = self._primary_backlog or self.inline_identity is not None
+        self._primary_backlog = False
+        return [self._chunk(data, primary_only=private)] if data else []
 
     def _pump_locked(self) -> list[DisplayChunk]:
         if self._released or self.shell._transport._closed:
             final, self._final = self._final, b""
             final = bytes(self._display_backlog) + final
             self._display_backlog.clear()
-            return [self._chunk(final)] if final else []
+            return self._display_chunks(final)
         if not self._exited:
             self.poll()
         elif self._drained_after_exit:
@@ -792,7 +911,7 @@ class ShellPane(_OwnedSession, Pane):
         supervisor = self.state["lifecycle"].get("supervisor_pid")
         if supervisor and (self._supervisor_ref is None or self._supervisor_ref.pid != supervisor):
             self._supervisor_ref = process_ref("supervisor", supervisor)
-        return [self._chunk(data)] if data else []
+        return self._display_chunks(data)
 
     def _accepts_manual_input(self) -> tuple[Reason, str] | None:
         state = self.state
@@ -822,6 +941,8 @@ class ShellPane(_OwnedSession, Pane):
             self.state = self.shell.poll(0)
         except (OSError, UnsafeShellState) as exc:
             self.error = f"{type(exc).__name__}: {exc}"
+        if self.refresh_inline() and (self.ssh_state == "running" or self.job and self.job["status"] == "running"):
+            return Reason.HOST_SHELL_AUTOMATION, "SSH command in progress"
         # An unknown shell boundary (self.error) holds input, so the Ctrl+C exception is not applied either.
         if kind == "input" and data == b"\x03" and self.error is None and self._interrupt_run():
             return None
@@ -831,6 +952,10 @@ class ShellPane(_OwnedSession, Pane):
         free = INPUT_QUEUE_BYTES - len(self._pending)
         if len(data) > free:
             return Reason.QUEUE_FULL, f"{len(data)} bytes exceeds free queue space {free}"
+        # Output already read by poll predates this keystroke, including the previous prompt.
+        self._display_backlog.extend(self._take_display())
+        if not self.inline_identity:
+            self.host_control.protect_input(data, self._at_user_prompt())
         self._pending.extend(data)
         self._flush()
         return None
@@ -877,15 +1002,32 @@ class ShellPane(_OwnedSession, Pane):
             del self._pending[:len(chunk)]
 
     def resize(self, rows: int, cols: int) -> None:
-        transport = self.shell._transport
-        if not transport._closed:
-            _set_winsize(transport.master_fd, rows, cols)
-        self.size = (rows, cols)
+        with self.io_lock:
+            transport = self.shell._transport
+            if not transport._closed:
+                _set_winsize(transport.master_fd, rows, cols)
+            self.size = (rows, cols)
+            self.host_control.resize(rows, cols)
+
+    def _takeover_target(self, state: dict[str, Any]) -> dict[str, Any] | None:
+        """Offer only a live managed foreground run. Caller holds io_lock."""
+        if (state["input_owner"] != "manager" or state["phase"] != "experiment_started"
+                or self.error or self.automation_hold or self._pending or self._exited):
+            return None
+        # Use the same read-only PTY and process identity check as a lone Ctrl+C.
+        target = self.shell._transport._interrupt_target()
+        if target is None or target["request_id"] != state["lifecycle"]["request_id"]:
+            return None
+        return {"generation": self.generation, "request_id": target["request_id"],
+                "owner_epoch": state["owner_epoch"]}
 
     def shell_state(self) -> dict[str, Any]:
-        state = self.state
+        with self.io_lock:
+            state = self.state
+            target = self._takeover_target(state)
         life = state["lifecycle"]
         return {"kind": self.choice.kind, "executable": self.choice.executable,
+                **({"takeover_target": target} if target is not None else {}),
                 "parent": ref_dict(self.ref), "generation": state["generation"],
                 "input_owner": state["input_owner"], "owner_epoch": state["owner_epoch"],
                 "parent_mode": state["parent_mode"], "phase": state["phase"],
@@ -948,11 +1090,28 @@ class ShellPane(_OwnedSession, Pane):
             self.state = self.shell.confirm_takeover()
             return self.shell_state()
 
+    def takeover_current(self, target: dict[str, Any]) -> dict[str, Any]:
+        """Confirm only the managed run shown by this prompt. No triggering input is replayed."""
+        with self.io_lock:
+            self.state = self.shell.poll(0)
+            if self._takeover_target(self.state) != target:
+                raise UnsafeShellState("foreground command or input owner changed; refresh the host state")
+            self.state = self.shell.request_takeover()
+            if (self.state["phase"] != "experiment_started"
+                    or self.state["lifecycle"]["request_id"] != target["request_id"]):
+                raise UnsafeShellState("command ended during takeover; check the host state")
+            self.state = self.shell.confirm_takeover()
+            if (not self.state["takeover_confirmed"] or self.state["phase"] != "experiment_started"
+                    or self.state["lifecycle"]["request_id"] != target["request_id"]):
+                raise UnsafeShellState("foreground command changed during takeover; input held")
+            return self.shell_state()
+
     def handoff(self) -> dict[str, Any]:
         with self.io_lock:
             if self.automation_hold is not None:
                 raise UnsafeShellState(self.automation_hold)
-            self._pending.clear()
+            if self._pending:
+                raise UnsafeShellState("user input is queued for the host shell")
             self.state = self.shell.claim_manager()
             return self.shell_state()
 
@@ -989,6 +1148,8 @@ class ShellPane(_OwnedSession, Pane):
         except (OSError, UnsafeShellState) as exc:
             self.error = f"{type(exc).__name__}: {exc}"
             return "host shell boundary unknown"
+        if self.refresh_inline():
+            return "SSH in foreground; local automation held"
         state, life = self.state, self.state["lifecycle"]
         if state["input_owner"] != "user":
             return "manager owns the host shell"
@@ -1271,6 +1432,7 @@ class HostShellPort:
         self._pane = pane
         self._current = current
         self.choice = pane.choice
+        self.generation = pane.generation
         self._tap: bytearray | None = pane.open_tap()
 
     def _check(self) -> None:
@@ -1369,6 +1531,8 @@ class HostShellPort:
             self._check()
             if self._pane.automation_hold is None or self._pane._pending:
                 raise UnsafeShellState("host shell input is not held for this run")
+            if self._pane.refresh_inline():
+                raise UnsafeShellState("SSH in foreground")
             self._pane.shell.send_user(data)
 
     def poll(self, timeout: float = 0) -> dict[str, Any]:
@@ -1397,6 +1561,8 @@ class HostShellPort:
     def submit(self, control: dict, command: str | list[str], automation: dict, **kwargs: Any) -> dict[str, Any]:
         with self._pane.io_lock:
             self._check()
+            if self._pane.refresh_inline():
+                raise UnsafeShellState("SSH in foreground")
             self._pane.state = self._pane.shell.submit(control, command, automation, **kwargs)
             return self._pane.state
 
@@ -1410,6 +1576,15 @@ class HostShellPort:
         with self._pane.io_lock:
             self._check()
             return self._pane.request_takeover()
+
+    def observe_worker_output(self, command_id: str, data: bytes) -> None:
+        """Copy only managed Worker output prior to any manual takeover."""
+        pane = self._pane
+        with pane.io_lock, pane.host_control.lock:
+            state = pane.state
+            if (self._current() is pane and state["input_owner"] == "manager"
+                    and state["lifecycle"]["request_id"] == command_id and not state["takeover_requested"]):
+                pane.host_control.worker_output.feed(data)
 
     def display_bytes(self) -> bytes:
         if self._tap is None:

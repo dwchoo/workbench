@@ -1,9 +1,7 @@
 """Independent CW-06 UR-UX layout + host scrollback tests (p27-urux-layout-test-01).
 
-Expectations come from C-D58 (user request), written before model.py/view.py were read:
-- "상단에 omp 2개, 하단에 터미널": manager OMP and worker OMP side by side on top (together spanning the full width),
-  host terminal below across the whole width ("가로로 길게"). The host shell pane therefore has the full inner width
-  (columns - 2) and the backend is told exactly the size each pane really has.
+The selected agent tab and the host below it both use the full terminal width.
+The hidden agent has the same PTY dimensions as the selected agent.
 - "터미널도 스크롤이 되어야해": output that scrolled off the host terminal can be scrolled back to in the UI, in order.
   While looking at history the keys drive the view and are never delivered to the shell, output arriving meanwhile
   does not move the viewed lines, and leaving scroll mode shows exactly the live screen with normal typing again.
@@ -30,7 +28,7 @@ import tempfile
 import time
 import unittest
 
-from independent_support_cw06 import RecordingSender, SID, ScriptedServer, UiPty, snap
+from independent_support_cw06 import AGENT_STUB_HEADER, RecordingSender, SID, ScriptedServer, UiPty, snap
 from workbench.contracts import ui_v1
 from workbench.contracts.v1 import DisplayChunk, PaneId
 from workbench.terminal.vt_g1.screen import TerminalScreen, make_stream
@@ -125,8 +123,7 @@ class LayoutModelTests(unittest.TestCase):
                 (mr, mc), (wr, wc), (hr, hc) = (inner[PaneId.MANAGER_OMP], inner[PaneId.WORKER_OMP],
                                                 inner[PaneId.HOST_SHELL])
                 self.assertEqual(hc, cols - 2, "host shell must span the full width")
-                self.assertEqual(mc + wc + 4, cols, "top OMP panes must span the full width together")
-                self.assertLessEqual(abs(mc - wc), 1, "top OMP panes are not about half each")
+                self.assertEqual((mc, wc), (cols - 2, cols - 2))
                 self.assertEqual(mr, wr)
                 self.assertGreaterEqual(min(mr, wr, hr, mc, wc, hc), 1)
                 margins.add(rows - (mr + hr + 4))
@@ -148,7 +145,7 @@ class LayoutModelTests(unittest.TestCase):
                 self.assertEqual(h.live()[1], "y")
                 self.assertEqual(h.model.panes[PaneId.HOST_SHELL].screen.columns, cols - 2)
 
-    def test_resize_reports_new_full_width_host_and_half_width_omp_sizes(self):
+    def test_resize_reports_full_width_sizes_for_both_agents_and_the_host(self):
         h = Host(30, 100)
         n = len(h.sender.of("resize"))
         for rows, cols in ((41, 151), (24, 81), (60, 300), (MIN_ROWS, MIN_COLS)):
@@ -264,9 +261,9 @@ class ScrollModelTests(unittest.TestCase):
         cases = {
             "t": lambda h: len(h.sender.of("takeover_request")) == 1,
             "c": lambda h: len(h.sender.of("takeover_confirm")) == 1,
-            "h": lambda h: len(h.sender.of("handoff")) == 1,
+            "H": lambda h: len(h.sender.of("handoff")) == 1,
             "r": lambda h: len(h.sender.of("resize")) > h._resizes,
-            "?": lambda h: h.model.help_open is True,
+            "\x1bOP": lambda h: h.model.help_open is True,
             "q": lambda h: h.model.quit is True,  # C-D61: detach moved from d to q
             "\x11": lambda h: h.model.quit is True,  # Ctrl-q alias
             "1": lambda h: h.sender.of("focus")[-1][1]["pane"] == "manager_omp",
@@ -286,10 +283,10 @@ class ScrollModelTests(unittest.TestCase):
 
 
 def layout_drawn(ui) -> bool:
-    """True once the UI's three pane borders are all on the screen (the pane text can arrive before the host
+    """True once both visible pane borders are all on the screen (the pane text can arrive before the host
     pane's bottom border is drawn)."""
     try:
-        return len(boxes(ui.screen_text().split("\n"))) == 3
+        return len(boxes(ui.screen_text().split("\n"))) == 2
     except StopIteration:
         return False
 
@@ -302,7 +299,7 @@ def boxes(screen_lines: list[str]) -> list[tuple[int, int, int, int]]:
     """(row0, col0, height, width) of manager, worker, host interiors from the UI's own ACS border rows."""
     top = next(i for i, ln in enumerate(screen_lines) if ln.startswith("lq"))
     mid = next(i for i, ln in enumerate(screen_lines) if i > top and ln.startswith("mq"))
-    host_top = next(i for i, ln in enumerate(screen_lines) if i > mid and ln.startswith("lq"))
+    host_top = next(i for i, ln in enumerate(screen_lines) if i > mid and ln.startswith(("lq", "l[1 Host ")))
     host_bottom = next(i for i, ln in enumerate(screen_lines) if i > host_top and ln.startswith("mq"))
     out = [(top + 1, m.start() + 1, mid - top - 1, len(m.group(1))) for m in re.finditer(r"m(q+)j", screen_lines[mid])]
     out += [(host_top + 1, m.start() + 1, host_bottom - host_top - 1, len(m.group(1)))
@@ -325,7 +322,7 @@ class PtyBase(unittest.TestCase):
 
     def host_lines(self) -> list[str]:
         lines = self.ui.screen_text().split("\n")
-        row0, col0, height, width = boxes(lines)[2]
+        row0, col0, height, width = boxes(lines)[1]
         return [lines[row0 + r][col0:col0 + width].rstrip() for r in range(height)]
 
     def host_numbers(self) -> list[int]:
@@ -345,14 +342,12 @@ class PtyLayoutScrollTests(PtyBase):
     def test_drawn_layout_and_reported_sizes(self):
         self.ui.drain(0.5)
         geo = boxes(self.ui.screen_text().split("\n"))
-        self.assertEqual(len(geo), 3, self.ui.screen_text())
-        (t0, l0, h0, w0), (t1, l1, h1, w1), (t2, l2, h2, w2) = geo
-        self.assertEqual((t0, h0, l0), (t1, h1, 1))
-        self.assertEqual(l1, l0 + w0 + 2)
-        self.assertEqual(l1 + w1 + 1, self.COLS)
+        self.assertEqual(len(geo), 2, self.ui.screen_text())
+        (t0, l0, h0, w0), (t2, l2, h2, w2) = geo
+        self.assertEqual((l0, w0), (1, self.COLS - 2))
         self.assertEqual((l2, w2), (1, self.COLS - 2), "host shell is not drawn across the full width")
         self.assertEqual(t2, t0 + h0 + 2)
-        for pane, (_, _, height, width) in zip(("manager_omp", "worker_omp", "host_shell"), geo):
+        for pane, (_, _, height, width) in zip(("manager_omp", "worker_omp", "host_shell"), (geo[0], geo[0], geo[1])):
             sent = [(f.header["rows"], f.header["cols"]) for f in self.server.of("resize") if f.header["pane"] == pane]
             self.assertEqual(sent[-1], (height, width), f"{pane}: backend told a size other than the drawn area")
         self.send_host(b"y" * (self.COLS - 2) + b"Z")
@@ -399,7 +394,7 @@ class PtyLayoutScrollTests(PtyBase):
         self.assertIsNone(self.ui.status(), "UI exited")
         # leave: exactly the live screen (a synchronous pyte feed of everything sent), typing works again
         self.ui.send(b"q")
-        width = boxes(self.ui.screen_text().split("\n"))[2][3]
+        width = boxes(self.ui.screen_text().split("\n"))[1][3]
         expected = TerminalScreen(width, height)
         make_stream(expected).feed(sent)
         want = [ln.rstrip() for ln in expected.display]
@@ -416,7 +411,7 @@ class PtyLayoutScrollTests(PtyBase):
         self.ui.send(P + b"[")
         self.ui.send(HOME)
         self.assertTrue(self.ui.wait_for(lambda: 1 in self.host_numbers(), 10), self.ui.screen_text())
-        self.ui.send(P + b"?")
+        self.ui.send(P + b"\x1bOP")
         self.assertTrue(self.ui.wait_text("prefix", 10), self.ui.screen_text())
         self.ui.send(b" ")
         self.ui.send(P + b"q")
@@ -429,13 +424,9 @@ class PtyLayoutScrollTests(PtyBase):
 
 
 # --- real entrypoint + real backend + stub OMP (zero model turns) -------------------------------------------------
-STUB = '''#!/usr/bin/env python3
-import os, sys, tty
-if "--version" in sys.argv:
-    print("omp/18.2.10"); sys.exit(0)
-role = os.environ.get("WORKBENCH_G3_ROLE", "?")
+STUB = AGENT_STUB_HEADER + '''role = os.environ.get("WORKBENCH_G3_ROLE", "?")
 tty.setraw(0)
-sys.stdout.write(f"STUB-OMP {role} ready\\r\\n> "); sys.stdout.flush()
+sys.stdout.write(f"STUB {role} ready\\r\\n> "); sys.stdout.flush()
 while True:
     data = os.read(0, 4096)
     if not data:
@@ -481,12 +472,13 @@ class RealEntrypointRuntime(unittest.TestCase):
         self.omp = self.root / "omp"
         self.omp.write_text(STUB)
         self.omp.chmod(0o755)
+        self.env = dict(ENV, HOME=str(self.root), WORKBENCH_PI=str(self.omp), OPENAI_API_KEY="fixture-only")
         self.data = self.root / "d"
         self.seen: dict[int, str] = {}
         self.addCleanup(self.stop_backend)
 
     def cli(self, *args, timeout=60):
-        return subprocess.run([sys.executable, "-c", MAIN, *args], env=ENV, cwd=self.root, capture_output=True,
+        return subprocess.run([sys.executable, "-c", MAIN, *args], env=self.env, cwd=self.root, capture_output=True,
                               text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 
     def wait_backend_reachable(self, deadline=30.0):
@@ -533,7 +525,7 @@ class RealEntrypointRuntime(unittest.TestCase):
         # own session with the PTY as controlling terminal, so a window-size change delivers SIGWINCH
         ui.process = subprocess.Popen(["/usr/bin/setsid", "--ctty", sys.executable, "-c", MAIN, "attach",
                                        "--data-dir", str(self.data)],
-                                      stdin=slave, stdout=slave, stderr=slave, env=ENV, close_fds=True)
+                                      stdin=slave, stdout=slave, stderr=slave, env=self.env, close_fds=True)
         os.close(slave)
         ui.fd, ui.output = master, bytearray()
         ui.before_file = ui.after_file = ui.status_file = self.root / "unused"
@@ -541,23 +533,25 @@ class RealEntrypointRuntime(unittest.TestCase):
         return ui
 
     def test_host_shell_full_width_size_and_scrollback(self):
-        started = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "3")
+        started = self.cli("start", "--data-dir", str(self.data), "--omp", str(self.omp), "--no-attach", "--timeout", "20")
         self.assertIn("starting backend", started.stdout)
         self.wait_backend_reachable()
         ui = self.attach_ui()
-        self.assertTrue(ui.wait_for(lambda: "STUB-OMP manager ready" in ui.screen_text()
-                                    and "STUB-OMP worker ready" in ui.screen_text(), 30), ui.screen_text())
+        self.assertTrue(ui.wait_text("STUB manager ready", 30), ui.screen_text())
+        for tab, role in ((b"2", "worker"), (b"1", "manager")):
+            ui.send(bytes([PREFIX]) + tab)
+            self.assertTrue(ui.wait_for(lambda: f"STUB {role} ready" in ui.screen_text(), 30), ui.screen_text())
         self.seen.update(procs_naming(self.root))
         self.assertTrue(ui.wait_for(lambda: layout_drawn(ui), 10), ui.screen_text())
         geo = boxes(ui.screen_text().split("\n"))
-        self.assertEqual(len(geo), 3, ui.screen_text())
-        self.assertEqual((geo[2][1], geo[2][3]), (1, self.COLS - 2), "host pane is not the full width")
-        self.assertEqual(geo[0][0], geo[1][0], "the two OMP panes are not on one row")
-        self.assertLess(geo[0][0], geo[2][0], "host pane is not below the OMP panes")
-
+        self.assertEqual(len(geo), 2, ui.screen_text())
+        self.assertEqual((geo[1][1], geo[1][3]), (1, self.COLS - 2), "host pane is not the full width")
+        self.assertEqual(geo[0][1:4:2], (1, self.COLS - 2))
+        self.assertLess(geo[0][0], geo[1][0], "host pane is not below the OMP panes")
+        self.assertEqual((geo[0][1], geo[0][3]), (1, self.COLS - 2))
         def host_text() -> list[str]:
             lines = ui.screen_text().split("\n")
-            row0, col0, height, width = boxes(lines)[2]
+            row0, col0, height, width = boxes(lines)[1]
             return [lines[row0 + r][col0:col0 + width].rstrip() for r in range(height)]
 
         def numbers() -> list[int]:
@@ -566,7 +560,7 @@ class RealEntrypointRuntime(unittest.TestCase):
         ui.send(P + b"3")
         self.assertTrue(ui.wait_text("focus: HOST SHELL", 15), ui.screen_text())
         ui.send(b"stty size\r")
-        rows, cols = geo[2][2], geo[2][3]
+        rows, cols = geo[1][2], geo[1][3]
         self.assertTrue(ui.wait_for(lambda: f"{rows} {cols}" in host_text(), 20),
                         f"stty size != drawn host pane {rows} {cols}\n" + "\n".join(host_text()))
         ui.send(b"for i in $(seq 1 300); do echo LINE-$i; done\r")

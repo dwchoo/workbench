@@ -7,18 +7,17 @@ Linux Bash/sh only; unsupported exec tracing remains UNKNOWN in G2.
 from __future__ import annotations
 
 from dataclasses import asdict
-import fcntl
 import os
 from pathlib import Path
 import select
 import shlex
-import termios
 import time
 
 from workbench.contracts.ports_v2 import dispatch_allowed, parse_port
 from workbench.terminal.shell_g2.control_probe import ForegroundTarget
 from workbench.terminal.shell_g2.lifecycle import ManagedLifecycleProbe, managed_controller_source
 from workbench.terminal.shell_g2.prototype import ShellChoice, UnsafeShellState, select_shell
+from workbench.terminal.inline_ssh import InlineSsh, live_info as inline_ssh_info, shell_init as inline_ssh_init
 
 
 # The builtins the persistent Bash controller and its init call (HSB review fix 4: ``enable -n`` of one of them
@@ -147,7 +146,7 @@ class _Transport(ManagedLifecycleProbe):
         after = ("" if self._user_rc is None else
                  _USER_RC_CHECK.format(status=shlex.quote(str(self.rc_status_path))) + _USER_RC_AFTER)
         return setup + managed_controller_source(self.choice.executable, handoff_checks=True,
-                                                 keep_ps1=self._host_bash) + after
+                                                 keep_ps1=self._host_bash) + after + inline_ssh_init(root)
 
     def _on_control_event(self, event):
         if event == f"HANDOFF:{self.pid}":
@@ -282,16 +281,6 @@ class _Transport(ManagedLifecycleProbe):
         if self.lifecycle.request_id is not None or not self.control_wait_seen:
             raise UnsafeShellState("not an idle parent control wait")
         self._flush_takeover()
-
-    def _flush_takeover(self):
-        fd = fcntl.ioctl(self.master_fd, 0x5441, os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
-        try:
-            termios.tcflush(fd, termios.TCIFLUSH)
-        finally:
-            os.close(fd)
-        if os.write(self._request_fd, b"TAKEOVER\n") != len(b"TAKEOVER\n"):
-            self.lifecycle.fail_unknown("takeover_write_failure")
-            raise OSError("partial takeover; no retry")
 
 
 def _user_rc_path(environment):
@@ -486,6 +475,7 @@ class PersistentShell:
         self._takeover_sent = False
         self._takeover_episode = None
         self._approval_hash = None
+        self._inline_ssh: InlineSsh | None = None
         # HSB-D05: bytes shown once before the shell's own output (the reason an rc was dropped).
         self._notice = b""
         try:
@@ -512,10 +502,30 @@ class PersistentShell:
     def parent_pid(self):
         return self._transport.pid
 
+    @property
+    def inline_ssh(self) -> InlineSsh | None:
+        return self._inline_ssh
+
+    def _poll_inline_ssh(self) -> None:
+        if not hasattr(self, "_inline_ssh"):
+            return
+        t = self._transport
+        active = self._inline_ssh
+        root = Path(t._init_dir.name)
+        info = inline_ssh_info(root, t.pid, t._foreground_group())
+        if active is not None and (info is None or active.session_id != info["session_id"]):
+            active.close()
+            self._inline_ssh = active = None
+        if info is not None:
+            if active is None:
+                self._inline_ssh = active = InlineSsh(root, info)
+            active.poll()
+
     def poll(self, timeout=0):
         t = self._transport
         with t.boundary.lock:
             t._drain(timeout)
+            self._poll_inline_ssh()
             if t.confirmed_target is not None and t._current_foreground_child_group() != t.confirmed_target.process_group:
                 t.confirmed_target = None
             if t.takeover_requested and not self._takeover_sent and t.control_wait_seen and (
@@ -640,7 +650,8 @@ class PersistentShell:
                 return state
             group = t._current_foreground_child_group()
             if group is None or t.sent_id is None:
-                if self._takeover_sent and state["parent_mode"] == "control_wait":
+                if (self._takeover_sent and self._takeover_episode == t.handoff_episode
+                        and not t.manual_prompt_confirmed):
                     raise UnsafeShellState("takeover sent; parent prompt not yet returned")
                 raise UnsafeShellState("foreground target unknown; input held")
             t.confirmed_target = ForegroundTarget(t.sent_id, group)
@@ -724,7 +735,8 @@ class PersistentShell:
         p, t = value["payload"], self._transport
         with t.boundary.lock:
             self.poll()
-            if (t.takeover_requested or p["requestId"] in self._seen or p["parentPid"] != t.pid
+            if (t.takeover_requested or not t.control_wait_seen
+                    or p["requestId"] in self._seen or p["parentPid"] != t.pid
                     or not t.boundary.can_dispatch(generation=p["generation"], owner_epoch=p["ownerEpoch"])
                     or t.lifecycle.request_id is not None):
                 raise UnsafeShellState("stale, outstanding, unknown or dirty shell; no replay")
@@ -744,6 +756,9 @@ class PersistentShell:
         return notice + self._transport.display_bytes()
 
     def close(self):
+        if self._inline_ssh is not None:
+            self._inline_ssh.close()
+            self._inline_ssh = None
         self._transport.close()
 
     def __enter__(self):

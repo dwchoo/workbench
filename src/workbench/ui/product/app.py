@@ -107,7 +107,10 @@ def dispatch_frames(client: UiClient, model: ProductModel) -> None:
     for frame in list(client.pending):
         client.pending.remove(frame)
         kind = frame.header.get("type")
-        if kind == ServerType.RESULT.value:
+        if kind == ServerType.STATE.value:  # client.ordered_events: a state push keeps its wire position
+            snapshot = frame.header.get("snapshot")
+            model.on_state(snapshot if isinstance(snapshot, dict) else {})
+        elif kind == ServerType.RESULT.value:
             model.on_result(frame.header)
         elif kind in {ServerType.CLOSING.value, ServerType.REJECT.value}:
             model.on_closing(frame.header)
@@ -132,6 +135,7 @@ def loop(win: "curses.window", client: UiClient, model: ProductModel, stdin_fd: 
     status = 0
     client.on_display = model.enqueue_display  # cheap: pyte is fed in bounded slices below
     drag_on = False  # a divider drag is in progress (redraw on change; the mouse mode is never switched for it)
+    prompt_drawn = False  # the open direct-input prompt is on screen (a new one is drawn before more input is read)
     try:
         # Enabled inside the protected region: a SIGTERM/SIGHUP (Terminate) landing right after the write still
         # unwinds through the ``?2004l`` below, so bracketed paste is never left on in the user's terminal.
@@ -216,9 +220,11 @@ def loop(win: "curses.window", client: UiClient, model: ProductModel, stdin_fd: 
                     model._send(ClientType.SNAPSHOT)
                     dirty = True  # refresh "마지막 확인" age
                 interval = BACKLOG_FRAME_INTERVAL if model.has_backlog() else FRAME_INTERVAL
-                if dirty and now - last_draw >= interval:
+                prompt_new = model.takeover_prompt is not None and not prompt_drawn
+                if (dirty and now - last_draw >= interval) or prompt_new:
                     draw(win, model, colors)
                     dirty, last_draw = False, now
+                prompt_drawn = model.takeover_prompt is not None
             except ConnectionLost as exc:
                 connection_lost(client, model, str(exc))
                 status = 1
@@ -258,6 +264,7 @@ def run_product(path: Path, *, stdin_fd: int = 0, stdout_fd: int = 1,
             print(f"attach refused: {attached.get('reason')}: {attached.get('detail')}", file=sys.stderr)
             return 1
         model.attach_done(attached["snapshot"])
+        client.ordered_events = True  # from now on state pushes and results are dispatched in wire order
         dispatch_frames(client, model)  # replay that arrived with the result
         client.on_display = model.on_display
         try:

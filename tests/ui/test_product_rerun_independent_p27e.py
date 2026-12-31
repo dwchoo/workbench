@@ -19,7 +19,7 @@ class NoticeTests(unittest.TestCase):
         sender = FakeSender()
         model = ProductModel(sender, 42, 213)
         model.apply_snapshot(snapshot())
-        model.handle_input(PREFIX + b"h")
+        model.handle_input(PREFIX + b"H")
         rid = f"r{len(sender.sent)}"
         model.on_result(ui_v1.result(rid, False, reason=ui_v1.Reason.HANDOFF_HELD, detail="boundary unproven",
                                      shell={"held_reasons": ["unsubmitted_or_unconsumed_input", "multiline_residue"]}))

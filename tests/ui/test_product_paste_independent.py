@@ -79,9 +79,10 @@ class PanePasteModeTests(unittest.TestCase):
     """
 
     def _paste_after(self, pane_output):
-        from independent_support_cw06 import SID
+        from independent_support_cw06 import SID, snap
         from workbench.contracts.v1 import DisplayChunk
         m, s = model()
+        m.apply_snapshot(snap(owner="user"))
         to_shell(m)
         raw = ui_v1.encode_display(DisplayChunk(session_id=SID, session_generation=1, pane_id=PaneId.HOST_SHELL,
                                                 sequence=1, data=pane_output))
@@ -128,7 +129,7 @@ class PasteLimitTests(unittest.TestCase):
     def test_rejection_visible_even_if_help_overlay_is_open(self):
         m, s = model()
         to_shell(m)
-        m.handle_input(bytes([PREFIX]) + b"?", now=2)
+        m.handle_input(bytes([PREFIX]) + b"\x1bOP", now=2)
         self.assertTrue(m.help_open)
         m.handle_input(START + b"y" * LIMIT + END, now=3)
         settle(m)
@@ -137,7 +138,7 @@ class PasteLimitTests(unittest.TestCase):
 
     def test_paste_while_help_open_is_not_silently_lost(self):
         m, s = model()
-        m.handle_input(bytes([PREFIX]) + b"?", now=0)
+        m.handle_input(bytes([PREFIX]) + b"\x1bOP", now=0)
         m.handle_input(START + "붙여넣기".encode() + END, now=1)
         settle(m)
         delivered = bool(s.of("paste"))

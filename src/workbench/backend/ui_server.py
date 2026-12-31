@@ -41,7 +41,8 @@ _HUB_PROCESS_ONLY = frozenset({ClientType.INBOX_NOTICE, ClientType.CANCEL_TASK})
 # an old connection that has not closed yet, hence more than one.
 MAX_SHARED_ATTACHMENTS = 4
 # ... which may not move the backend focus (it moves the UI's) or detach the primary: these stay primary-only
-_PRIMARY_ONLY = frozenset({ClientType.FOCUS, ClientType.DETACH})
+_PRIMARY_ONLY = frozenset({ClientType.FOCUS, ClientType.DETACH, ClientType.TAKEOVER_CURRENT,
+                           ClientType.SET_HOST_EXECUTOR, ClientType.DECIDE_HOST_COMMANDS, ClientType.SHELL_TAB})
 
 
 class Held(Exception):
@@ -60,8 +61,11 @@ class Controller(Protocol):
     def admit(self, pane: PaneId, data: bytes, kind: str) -> tuple[Reason, str] | None: ...
     def resize(self, pane: PaneId | None, rows: int, cols: int) -> None: ...
     def set_focus(self, pane: PaneId) -> None: ...
+    def decide_host_commands(self, approval_id: str, approve: bool) -> dict[str, Any]: ...
+    def set_host_executor(self, executor: str, epoch: str) -> dict[str, Any]: ...
     def takeover_request(self) -> dict[str, Any]: ...
     def takeover_confirm(self) -> dict[str, Any]: ...
+    def takeover_current(self, target: dict[str, Any]) -> dict[str, Any]: ...
     def handoff(self) -> dict[str, Any]: ...
     def shutdown_request(self) -> dict[str, Any]: ...
     def shutdown_confirm(self, token: str) -> dict[str, Any]: ...
@@ -314,12 +318,18 @@ class UiServer:
             for connection in attachments:
                 self._send(connection, frame)
 
+    def primary_display(self, chunk: DisplayChunk) -> None:
+        if self.attached is not None and not self.attached.closing:
+            self._send(self.attached, ui_v1.encode_display(chunk))
+
+    @staticmethod
+    def _public(snapshot):
+        return {k: v for k, v in snapshot.items() if k != "shell_tabs"}
+
     def push_state(self, snapshot: dict[str, Any]) -> None:
-        attachments = self._attachments()
-        if attachments:
-            frame = ui_v1.encode_frame({"v": ui_v1.VERSION, "type": ServerType.STATE.value, "snapshot": snapshot})
-            for connection in attachments:
-                self._send(connection, frame)
+        for connection in self._attachments():
+            view = snapshot if connection is self.attached else self._public(snapshot)
+            self._header(connection, {"v": ui_v1.VERSION, "type": ServerType.STATE.value, "snapshot": view})
 
     # -- requests --------------------------------------------------------
     def _handle(self, connection: _Connection, frame: ui_v1.Frame) -> None:
@@ -381,8 +391,10 @@ class UiServer:
             return
         if fields is not None:
             self._header(connection, ui_v1.result(message.id, True, **fields))
-            if message.type in {ClientType.RESTART_PANE, ClientType.KILL_PANE, ClientType.PAUSE,
-                                ClientType.RESUME, ClientType.IMPORTANT_DELETE_DB}:
+            if (message.type is ClientType.SHELL_TAB and message.fields["op"] not in ("resize", "input")
+                    or message.type in {ClientType.SET_HOST_EXECUTOR, ClientType.DECIDE_HOST_COMMANDS,
+                                ClientType.RESTART_PANE, ClientType.KILL_PANE, ClientType.PAUSE,
+                                ClientType.RESUME, ClientType.IMPORTANT_DELETE_DB}):
                 # The pane is live again / exited now: tell the UI at once, not on the next periodic push (C-D62/C-D63).
                 try:
                     self.push_state(self.controller.snapshot())
@@ -421,7 +433,8 @@ class UiServer:
     def _dispatch(self, connection: _Connection, message: ui_v1.ClientMessage) -> dict[str, Any] | None:
         kind, fields, controller = message.type, message.fields, self.controller
         if kind is ClientType.SNAPSHOT:
-            return {"snapshot": controller.snapshot()}
+            snapshot = controller.snapshot()
+            return {"snapshot": snapshot if connection is self.attached else self._public(snapshot)}
         if kind is ClientType.SHARE_ATTACH:
             return self._share_attach(connection, message)
         if kind is ClientType.SHARE_DETACH:
@@ -441,6 +454,10 @@ class UiServer:
             self._header(connection, ui_v1.result(message.id, True, snapshot=controller.snapshot()))
             for chunk in controller.replay():
                 self._send(connection, ui_v1.encode_display(chunk, replay=True))
+            tabs = getattr(controller, "shell_tabs", None)
+            if tabs is not None:
+                for chunk in tabs.replay():
+                    self._send(connection, ui_v1.encode_display(chunk, replay=True))
             return None
         if kind is ClientType.DETACH:
             self._require_primary(connection, kind)
@@ -481,6 +498,9 @@ class UiServer:
             self._require_primary(connection, kind)
         elif not (kind in _UNATTACHED_CONTROL and self._may_control_unattached(connection)):
             self._require_attached(connection)
+        if kind is ClientType.SHELL_TAB:
+            self._require_attached(connection)
+            return controller.shell_tab(fields)
         if kind in {ClientType.INPUT, ClientType.PASTE}:
             data = message.payload
             if len(data) > ui_v1.MAX_PASTE_BYTES:
@@ -508,10 +528,16 @@ class UiServer:
             return controller.kill_pane(fields["pane"])
         if kind is ClientType.STOP_COMMAND:
             return self._start_stop(connection, message.id, fields["command_id"])
+        if kind is ClientType.DECIDE_HOST_COMMANDS:
+            return {"host_control": controller.decide_host_commands(fields["approval_id"], fields["approve"])}
+        if kind is ClientType.SET_HOST_EXECUTOR:
+            return {"host_control": controller.set_host_executor(fields["executor"], fields["epoch"])}
         if kind is ClientType.TAKEOVER_REQUEST:
             return {"shell": controller.takeover_request()}
         if kind is ClientType.TAKEOVER_CONFIRM:
             return {"shell": controller.takeover_confirm()}
+        if kind is ClientType.TAKEOVER_CURRENT:
+            return {"shell": controller.takeover_current(fields["target"])}
         if kind is ClientType.HANDOFF:
             return {"shell": controller.handoff()}
         if kind is ClientType.PAUSE:
@@ -532,7 +558,7 @@ class UiServer:
         if len(self.shared) >= MAX_SHARED_ATTACHMENTS:
             raise Held(Reason.QUEUE_FULL, f"at most {MAX_SHARED_ATTACHMENTS} shared attachments")
         self.shared.append(connection)
-        self._header(connection, ui_v1.result(message.id, True, snapshot=self.controller.snapshot()))
+        self._header(connection, ui_v1.result(message.id, True, snapshot=self._public(self.controller.snapshot())))
         for chunk in self.controller.replay():
             self._send(connection, ui_v1.encode_display(chunk, replay=True))
 

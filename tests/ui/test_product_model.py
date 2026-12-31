@@ -69,6 +69,15 @@ def make(rows=30, cols=120):
     return model, sender
 
 
+def show_agent_for_mouse(model, sender, pane):
+    if pane is PaneId.HOST_SHELL or pane is model.active_agent:
+        return
+    before = len(sender.sent)
+    model.set_focus(pane)
+    model.set_focus(PaneId.HOST_SHELL)
+    del sender.sent[before:]  # fixture arrangement; assertions inspect the mouse operation
+
+
 def text(model, pane):
     screen = model.panes[pane].screen
     return "\n".join(line.rstrip() for line in screen.display)
@@ -82,6 +91,19 @@ def display(pane, data, replay=False, gen=1):
 
 
 class ModelTests(unittest.TestCase):
+    def test_agent_tab_uses_full_width_and_hidden_agent_keeps_receiving_output(self):
+        model, sender = make()
+        boxes = pane_boxes(30, 120)
+        self.assertEqual({PaneId.MANAGER_OMP, PaneId.HOST_SHELL}, set(boxes))
+        self.assertEqual((2, 0, 14, 120), boxes[PaneId.MANAGER_OMP])
+        self.assertEqual((12, 118), model.sizes[PaneId.MANAGER_OMP])
+        self.assertEqual(model.sizes[PaneId.MANAGER_OMP], model.sizes[PaneId.WORKER_OMP])
+        model.on_display(display("worker_omp", b"background work"))
+        model.handle_input(P + b"2")
+        self.assertIn("background work", text(model, PaneId.WORKER_OMP))
+        self.assertEqual([], sender.of("restart_pane"))
+
+
     def test_pane_titles_follow_the_attached_engines_and_accept_older_snapshots(self):
         model, _ = make()
         self.assertIn("WORKER OMP", model.pane_title(PaneId.WORKER_OMP))
@@ -97,6 +119,39 @@ class ModelTests(unittest.TestCase):
         model.apply_snapshot(snapshot())
         self.assertIn("WORKER OMP", model.pane_title(PaneId.WORKER_OMP))
 
+
+    def test_tab_switch_follows_focus_and_keeps_choice_while_using_host(self):
+        model, sender = make()
+        model.handle_input(P + b"2")
+        self.assertEqual(PaneId.WORKER_OMP, model.active_agent)
+        self.assertEqual({PaneId.WORKER_OMP, PaneId.HOST_SHELL}, set(model.visible_boxes()))
+        model.handle_input(P + b"3")
+        self.assertEqual(PaneId.WORKER_OMP, model.active_agent)
+        self.assertEqual(PaneId.HOST_SHELL, model.focus)
+        self.assertEqual([], sender.of("resize"))
+        model.apply_snapshot(snapshot(focus="manager_omp"))
+        self.assertEqual(PaneId.WORKER_OMP, model.active_agent)  # local pending focus wins
+        model.pending.clear()
+        model.apply_snapshot(snapshot(focus="manager_omp"))
+        self.assertEqual(PaneId.MANAGER_OMP, model.active_agent)
+
+    def test_clicking_agent_tabs_switches_only_focus_even_with_app_mouse_tracking(self):
+        model, sender = make()
+        model.on_display(display("manager_omp", b"\x1b[?1000h\x1b[?1006h"))
+        tabs = model.agent_tabs()
+        self.assertEqual([PaneId.MANAGER_OMP, PaneId.WORKER_OMP], [t[0] for t in tabs])
+        _, left, width, label = tabs[1]
+        self.assertIn("WORKER OMP", label)
+        model.handle_input(sgr(0, left + 1, 3))
+        model.handle_input(sgr(0, left + 1, 3, True))
+        self.assertEqual(PaneId.WORKER_OMP, model.focus)
+        self.assertEqual({PaneId.WORKER_OMP, PaneId.HOST_SHELL}, set(model.visible_boxes()))
+        self.assertEqual([], sender.of("input"))
+        model.handle_input(P + b"3")
+        model.handle_input(P + b"\x1b[D")
+        self.assertEqual(PaneId.MANAGER_OMP, model.focus)
+        model.handle_input(P + b"\x1b[C")
+        self.assertEqual(PaneId.WORKER_OMP, model.focus)
 
     def test_three_panes_render_and_status_separated(self):
         model, _ = make()
@@ -149,7 +204,7 @@ class ModelTests(unittest.TestCase):
 
     def test_takeover_and_handoff_use_existing_types(self):
         model, sender = make()
-        model.handle_input(P + b"t" + P + b"c" + P + b"h")
+        model.handle_input(P + b"t" + P + b"c" + P + b"H")
         self.assertEqual(["takeover_request", "takeover_confirm", "handoff"], [s[0] for s in sender.sent])
 
     def test_takeover_result_updates_owner_without_focus_change(self):
@@ -223,7 +278,7 @@ class ModelTests(unittest.TestCase):
 
     def test_detach_command_and_help(self):
         model, sender = make()
-        model.handle_input(P + b"?")
+        model.handle_input(P + b"\x1bOP")
         self.assertTrue(model.help_open)
         model.handle_input(b"x")
         self.assertFalse(model.help_open)
@@ -314,14 +369,14 @@ class P27FixTests(unittest.TestCase):
 
     def test_help_open_paste_is_delivered_and_closes_help(self):
         model, sender = make()
-        model.handle_input(P + b"?")
+        model.handle_input(P + b"\x1bOP")
         model.handle_input(self.S + b"q" + self.E)
         self.assertFalse(model.help_open)
         self.assertEqual(1, len(sender.of("paste")))
 
     def test_refusal_notice_includes_held_reasons(self):
         model, sender = make()
-        model.handle_input(P + b"h")
+        model.handle_input(P + b"H")
         rid = f"r{sender.sent.index(sender.of('handoff')[-1]) + 1}"
         model.on_result(ui_v1.result(rid, False, reason=ui_v1.Reason.HANDOFF_HELD, detail="not clean",
                                      shell={"held_reasons": ["unsubmitted_or_unconsumed_input"]}))
@@ -332,7 +387,7 @@ class P27FixTests(unittest.TestCase):
         for reasons in (["manual_jobs"], ["unknown_or_manual_residue"], ["unsubmitted_or_unconsumed_input", "manual_jobs"]):
             with self.subTest(reasons=reasons):
                 model, sender = make()
-                model.handle_input(P + b"h")
+                model.handle_input(P + b"H")
                 rid = f"r{sender.sent.index(sender.of('handoff')[-1]) + 1}"
                 model.on_result(ui_v1.result(rid, False, reason=ui_v1.Reason.HANDOFF_HELD, detail="jobs",
                                              shell={"held_reasons": reasons}))
@@ -342,7 +397,7 @@ class P27FixTests(unittest.TestCase):
                 for needle in ("인수", "wb-handoff"):
                     self.assertIn(needle, footer)
                 # the full recovery order (C-D58): take over, clear jobs, wb-handoff, give back, take over again
-                self.assertTrue(self._in_order(footer, ["prefix t,c", "jobs", "wb-handoff", "prefix h", "prefix t,c"]), footer)
+                self.assertTrue(self._in_order(footer, ["prefix t,c", "jobs", "wb-handoff", "prefix Ctrl-o", "prefix t,c"]), footer)
 
     @staticmethod
     def _in_order(text, needles):
@@ -356,7 +411,7 @@ class P27FixTests(unittest.TestCase):
 
     def test_other_held_reasons_get_no_job_hint(self):
         model, sender = make()
-        model.handle_input(P + b"h")
+        model.handle_input(P + b"H")
         rid = f"r{sender.sent.index(sender.of('handoff')[-1]) + 1}"
         model.on_result(ui_v1.result(rid, False, reason=ui_v1.Reason.HANDOFF_HELD, detail="typing",
                                      shell={"held_reasons": ["unsubmitted_or_unconsumed_input"]}))
@@ -434,7 +489,7 @@ class CatchUpTests(unittest.TestCase):
 
     def test_flush_input_reports_whether_anything_changed(self):
         model, _ = make()
-        model.handle_input(b"\x1d?", now=0)
+        model.handle_input(b"\x1d\x1bOP", now=0)
         self.assertTrue(model.help_open)
         model.handle_input(b"\x1b", now=1)
         self.assertTrue(model.help_open)  # lone Esc is held briefly
@@ -623,7 +678,7 @@ class CatchUpTests(unittest.TestCase):
 
 
 class LayoutTests(unittest.TestCase):
-    """C-D58: manager | worker on top, host shell full width below."""
+    """C-D58: one agent tab on top, host shell full width below."""
 
     def test_boxes_and_inner_sizes(self):
         cases = {
@@ -636,7 +691,8 @@ class LayoutTests(unittest.TestCase):
         for (rows, cols), want in cases.items():
             with self.subTest(rows=rows, cols=cols):
                 boxes = {p.value: box for p, box in pane_boxes(rows, cols).items()}
-                self.assertEqual(want, boxes)
+                want = {key: (top, 0, height, cols) for key, (top, left, height, width) in want.items()}
+                self.assertEqual({key: value for key, value in want.items() if key != "worker_omp"}, boxes)
                 inner = {p.value: s for p, s in pane_inner_sizes(rows, cols).items()}
                 self.assertEqual({k: (h - 2, w - 2) for k, (_, _, h, w) in want.items()}, inner)
 
@@ -644,10 +700,11 @@ class LayoutTests(unittest.TestCase):
         for rows in range(MIN_ROWS, 60):
             for cols in (MIN_COLS, 31, 80, 99, 100, 101, 213):
                 b = pane_boxes(rows, cols)
-                m, w, h = b[PaneId.MANAGER_OMP], b[PaneId.WORKER_OMP], b[PaneId.HOST_SHELL]
+                m, h = b[PaneId.MANAGER_OMP], b[PaneId.HOST_SHELL]
                 with self.subTest(rows=rows, cols=cols):
-                    self.assertEqual((m[0], m[3] + w[3], m[1], w[1]), (2, cols, 0, m[3]))
-                    self.assertEqual((m[0], m[2]), (w[0], w[2]))  # same top row, same height
+                    self.assertEqual((m[0], m[3], m[1]), (2, cols, 0))
+                    worker = pane_boxes(rows, cols, active_agent=PaneId.WORKER_OMP)
+                    self.assertEqual(m, worker[PaneId.WORKER_OMP])
                     self.assertEqual(h[0], m[0] + m[2])
                     self.assertEqual(h[0] + h[2], rows - 1)  # footer row is the last row
                     self.assertEqual((h[1], h[3]), (0, cols))
@@ -660,11 +717,11 @@ class LayoutTests(unittest.TestCase):
 
     def test_new_model_screens_and_resize_report_actual_pane_sizes(self):
         model, sender = make(30, 100)
-        self.assertEqual({PaneId.MANAGER_OMP: (12, 48), PaneId.WORKER_OMP: (12, 48), PaneId.HOST_SHELL: (11, 98)},
+        self.assertEqual({PaneId.MANAGER_OMP: (12, 98), PaneId.WORKER_OMP: (12, 98), PaneId.HOST_SHELL: (11, 98)},
                          {p: (s.lines, s.columns) for p, s in ((p, model.panes[p].screen) for p in PANES)})
         model.resize(45, 160)
         sent = {f["pane"]: (f["rows"], f["cols"]) for _, f, _ in sender.of("resize")}
-        self.assertEqual({"manager_omp": (19, 78), "worker_omp": (19, 78), "host_shell": (19, 158)}, sent)
+        self.assertEqual({"manager_omp": (19, 158), "worker_omp": (19, 158), "host_shell": (19, 158)}, sent)
         for p in PANES:
             screen = model.panes[p].screen
             self.assertEqual(sent[p.value], (screen.lines, screen.columns))
@@ -792,7 +849,7 @@ class ScrollModeTests(unittest.TestCase):
     def test_prefix_commands_still_work_in_scroll_mode_and_focus_change_leaves_it(self):
         model, sender = self.host()
         model.handle_input(P + b"[")
-        model.handle_input(P + b"?")
+        model.handle_input(P + b"\x1bOP")
         self.assertTrue(model.help_open)
         model.handle_input(b" ")
         self.assertIs(self.HOST, model.scroll_pane)
@@ -958,7 +1015,8 @@ class DirectScrollTests(unittest.TestCase):
 
     def cell(self, pane, dx=0, dy=0):
         """1-based terminal cell of an inner cell of ``pane``."""
-        top, left, _, _ = pane_boxes(self.model.rows, self.model.cols)[pane]
+        show_agent_for_mouse(self.model, self.sender, pane)
+        top, left, _, _ = self.model.visible_boxes()[pane]
         return left + 2 + dx, top + 2 + dy
 
     def mouse(self, pane, button, dx=0, dy=0, release=False):
@@ -977,7 +1035,7 @@ class DirectScrollTests(unittest.TestCase):
                 self.assertIn("3줄", self.model.pane_title(pane))
                 self.assertIsNone(self.model.scroll_pane)  # no mode entered
         self.assertEqual([], self.sender.sent)
-        self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
+        self.assertIs(PaneId.HOST_SHELL, self.model.focus)
         for pane in PANES:  # the other panes did not move
             self.assertEqual(3, self.model.scroll_offset(pane))
 
@@ -999,7 +1057,7 @@ class DirectScrollTests(unittest.TestCase):
         self.assertEqual(3, self.model.scroll_offset(PaneId.WORKER_OMP))
         self.assertEqual(0, self.model.scroll_offset(PaneId.MANAGER_OMP))
         self.assertFalse(self.model.scrolled(PaneId.MANAGER_OMP))
-        self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
+        self.assertIs(PaneId.HOST_SHELL, self.model.focus)
 
     def test_wheel_stops_at_the_oldest_kept_line(self):
         pane = PaneId.MANAGER_OMP
@@ -1032,6 +1090,8 @@ class DirectScrollTests(unittest.TestCase):
     def test_typing_returns_the_focused_pane_to_live_and_is_delivered_once(self):
         self.model.handle_input(b"\x1b[5;2~")
         self.mouse(PaneId.WORKER_OMP, WHEEL_UP)
+        self.model.set_focus(PaneId.MANAGER_OMP)
+        self.sender.sent.clear()
         live = [ln.rstrip() for ln in self.model.panes[PaneId.MANAGER_OMP].screen.display]
         self.assertNotEqual(live, visible(self.model, PaneId.MANAGER_OMP))
         self.model.handle_input(b"ls\r")
@@ -1093,14 +1153,44 @@ class DirectScrollTests(unittest.TestCase):
         self.mouse(PaneId.HOST_SHELL, WHEEL_UP)  # another pane without tracking still scrolls the view
         self.assertEqual(3, self.model.scroll_offset(PaneId.HOST_SHELL))
 
-    def test_tracking_pane_gets_clicks_and_releases_translated_and_focus_does_not_change(self):
+    def test_tracking_pane_gets_clicks_and_releases_translated_after_focus(self):
         self.model.on_display(display("host_shell", b"\x1b[?1002h\x1b[?1006h"))
         self.mouse(PaneId.HOST_SHELL, 0, dx=9, dy=1)
         self.mouse(PaneId.HOST_SHELL, 0, dx=9, dy=1, release=True)
-        self.assertEqual([b"\x1b[<0;10;2M", b"\x1b[<0;10;2m"], [d for _, _, d in self.sender.sent])
+        self.assertEqual([b"\x1b[<0;10;2M", b"\x1b[<0;10;2m"],
+                         [d for _, _, d in self.sender.of("input")])
         self.assertEqual({"host_shell"}, {f["pane"] for _, f, _ in self.sender.sent})
-        self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
-        self.assertEqual([], self.sender.of("focus"))
+        self.assertIs(PaneId.HOST_SHELL, self.model.focus)
+        self.assertEqual([("focus", {"pane": "host_shell"}, b"")], self.sender.of("focus"))
+
+    def test_tracking_body_left_click_routes_immediate_input_to_the_clicked_pane(self):
+        # AC-T01: focus precedes the app's one press/release; all following input
+        # goes to that same pane, including when it was not focused at the click.
+        for pane, key in ((PaneId.MANAGER_OMP, b"1"),
+                          (PaneId.WORKER_OMP, b"2"),
+                          (PaneId.HOST_SHELL, b"3")):
+            with self.subTest(pane=pane.value):
+                model, sender = make()
+                model.handle_input(P + key)  # show the target agent tab
+                model.handle_input(P + (b"1" if pane is PaneId.HOST_SHELL else b"3"))
+                self.assertIsNot(pane, model.focus)
+                model.on_display(display(pane.value, TRACKING_ON + b"\x1b[?2004l"))
+                top, left, _, _ = model.visible_boxes()[pane]
+                sender.sent.clear()
+                model.handle_input(sgr(0, left + 5, top + 3))
+                model.handle_input(sgr(0, left + 5, top + 3, True))
+                model.handle_input(b"x")
+                model.handle_input(b"\r")
+                model.handle_input(b"\x1b[200~pasted\x1b[201~")
+                self.assertEqual([
+                    ("focus", {"pane": pane.value}, b""),
+                    ("input", {"pane": pane.value}, b"\x1b[<0;4;2M"),
+                    ("input", {"pane": pane.value}, b"\x1b[<0;4;2m"),
+                    ("input", {"pane": pane.value}, b"x"),
+                    ("input", {"pane": pane.value}, b"\r"),
+                    ("paste", {"pane": pane.value}, b"pasted"),
+                ], sender.sent)
+                self.assertIs(pane, model.focus)
 
     def test_tracking_without_sgr_uses_the_legacy_encoding(self):
         self.model.on_display(display("worker_omp", b"\x1b[?1000h"))
@@ -1138,12 +1228,12 @@ class DirectScrollTests(unittest.TestCase):
                 self.mouse(PaneId.WORKER_OMP, 32, dx=2, dy=1)  # left button held + motion
                 self.mouse(PaneId.WORKER_OMP, 35, dx=2, dy=1)  # motion, no button (1003 only)
                 self.assertEqual(want, b"".join(d for _, _, d in self.sender.sent))
-                self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
+                self.assertIs(PaneId.HOST_SHELL, self.model.focus)
 
     def test_motion_over_a_pane_without_tracking_does_nothing(self):
         self.mouse(PaneId.WORKER_OMP, 32, dx=2, dy=1)
         self.assertEqual([], self.sender.sent)
-        self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
+        self.assertIs(PaneId.HOST_SHELL, self.model.focus)
 
     def test_prefix_r_asks_the_app_loop_to_reassert_the_mouse_mode_once(self):
         self.assertFalse(self.model.take_mouse_reassert())
@@ -1191,17 +1281,17 @@ class DirectScrollTests(unittest.TestCase):
         self.assertIs(PaneId.WORKER_OMP, self.model.focus)
         self.assertEqual(["focus", "focus"], self.sent_kinds())
 
-    def test_click_on_a_tracking_pane_is_forwarded_not_focused(self):
+    def test_click_on_a_tracking_pane_focuses_before_forwarding(self):
         self.model.on_display(display("worker_omp", TRACKING_ON))
         self.mouse(PaneId.WORKER_OMP, 0)
-        self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
-        self.assertEqual(["input"], self.sent_kinds())
+        self.assertIs(PaneId.WORKER_OMP, self.model.focus)
+        self.assertEqual(["focus", "input"], self.sent_kinds())
 
     def test_click_on_border_header_footer_or_help_is_ignored(self):
         for x, y in ((60, 3), (1, 1), (5, 2), (5, 30), (5, 16), (5, 17)):
             self.model.handle_input(sgr(0, x, y))
         self.assertEqual([], self.sender.sent)
-        self.model.handle_input(P + b"?")
+        self.model.handle_input(P + b"\x1bOP")
         self.mouse(PaneId.HOST_SHELL, 0)
         self.mouse(PaneId.HOST_SHELL, WHEEL_UP)
         self.assertTrue(self.model.help_open)
@@ -1310,47 +1400,29 @@ class DirectScrollTests(unittest.TestCase):
 class SplitGeometryTests(unittest.TestCase):
     """C-D59: divider ratios, clamps, zoom and persistence (pure geometry)."""
 
-    def test_default_layout_is_the_legacy_split_at_every_size(self):
+    def test_default_layout_is_full_width_at_every_size(self):
         for rows in range(MIN_ROWS, 60):
             for cols in range(MIN_COLS, 140, 7):
                 body = rows - 3
                 boxes = pane_boxes(rows, cols, Layout())
                 self.assertEqual(boxes, pane_boxes(rows, cols))
-                self.assertEqual((cols // 2, (body + 1) // 2),
+                self.assertEqual((cols, (body + 1) // 2),
                                  (boxes[PaneId.MANAGER_OMP][3], boxes[PaneId.MANAGER_OMP][2]))
 
-    def test_ratios_move_the_dividers_and_clamp_to_usable_panes(self):
-        boxes = pane_boxes(30, 120, Layout(0.25, 0.5))
-        self.assertEqual((30, 90), (boxes[PaneId.MANAGER_OMP][3], boxes[PaneId.WORKER_OMP][3]))
-        low = pane_boxes(30, 120, Layout(0.01, 0.99))  # too small a manager, too tall a top row
-        self.assertEqual(12, low[PaneId.MANAGER_OMP][3])  # 10 inner columns
-        self.assertEqual(27 - 5, low[PaneId.MANAGER_OMP][2])  # host keeps 3 inner rows
-        high = pane_boxes(30, 120, Layout(0.99, 0.01))
-        self.assertEqual(12, high[PaneId.WORKER_OMP][3])
-        self.assertEqual(5, high[PaneId.MANAGER_OMP][2])  # top row keeps 3 inner rows
-        for layout in (Layout(0.0001, 0.0001), Layout(0.9999, 0.9999)):  # the smallest window: 2 inner rows
-            b = pane_boxes(MIN_ROWS, MIN_COLS, layout)
-            self.assertEqual(4, b[PaneId.MANAGER_OMP][2])
-            self.assertEqual(4, b[PaneId.HOST_SHELL][2])
-            self.assertGreaterEqual(min(b[PaneId.MANAGER_OMP][3], b[PaneId.WORKER_OMP][3]) - 2, 10)
-
-    def test_boxes_tile_the_body_for_many_sizes_and_ratios(self):
+    def test_legacy_width_ratios_are_ignored_and_height_still_clamps(self):
+        for ratio in (0.01, 0.25, 0.5, 0.99):
+            boxes = pane_boxes(30, 120, Layout(ratio, 0.99))
+            self.assertEqual((2, 0, 22, 120), boxes[PaneId.MANAGER_OMP])
+            self.assertEqual((24, 0, 5, 120), boxes[PaneId.HOST_SHELL])
         for rows in range(MIN_ROWS, 50, 3):
-            for cols in (MIN_COLS, 31, 57, 80, 101, 213):
-                for col in (None, 0.05, 0.33, 0.5, 0.72, 0.95):
-                    for row in (None, 0.05, 0.4, 0.5, 0.9):
-                        b = pane_boxes(rows, cols, Layout(col, row))
-                        m, w, h = b[PaneId.MANAGER_OMP], b[PaneId.WORKER_OMP], b[PaneId.HOST_SHELL]
-                        with self.subTest(rows=rows, cols=cols, col=col, row=row):
-                            self.assertEqual(cols, m[3] + w[3])
-                            self.assertEqual((m[1], w[1]), (0, m[3]))
-                            self.assertEqual((m[0], m[2]), (w[0], w[2]))
-                            self.assertEqual(h[0], m[0] + m[2])
-                            self.assertEqual(rows - 1, h[0] + h[2])
-                            self.assertGreaterEqual(min(m[2], h[2]) - 2, 2)
-                            self.assertGreaterEqual(min(m[3], w[3]) - 2, 10)
-                            if rows >= 13:
-                                self.assertGreaterEqual(min(m[2], h[2]) - 2, 3)
+            for cols in (MIN_COLS, 57, 101, 213):
+                for ratio in (None, 0.05, 0.4, 0.9):
+                    boxes = pane_boxes(rows, cols, Layout(0.33, ratio))
+                    agent, host = boxes[PaneId.MANAGER_OMP], boxes[PaneId.HOST_SHELL]
+                    self.assertEqual((0, cols), (agent[1], agent[3]))
+                    self.assertEqual(host[0], agent[0] + agent[2])
+                    self.assertEqual(rows - 1, host[0] + host[2])
+                    self.assertGreaterEqual(min(agent[2], host[2]) - 2, 2)
 
     def test_zoom_shows_only_that_pane_over_the_whole_body(self):
         boxes = pane_boxes(30, 120, Layout(0.3, 0.6), PaneId.WORKER_OMP)
@@ -1433,49 +1505,46 @@ class SplitModelTests(unittest.TestCase):
         return out
 
     def widths(self):
-        b = pane_boxes(30, 120, self.model.layout, self.model.zoom)
-        return b[PaneId.MANAGER_OMP][3], b[PaneId.WORKER_OMP][3]
+        return tuple(self.model.sizes[pane][1] + 2 for pane in (PaneId.MANAGER_OMP, PaneId.WORKER_OMP))
 
-    # -- keyboard ----------------------------------------------------------------------------------------------
-    def test_prefix_arrows_move_dividers_and_send_only_changed_panes(self):
-        self.model.handle_input(P + b"\x1b[D", now=10.0)
-        self.assertEqual([("manager_omp", 12, 56), ("worker_omp", 12, 60)], self.resizes())
-        self.model.handle_input(P + b"\x1bOC", now=20.0)  # SS3 (application cursor keys) too
-        self.model.handle_input(P + b"\x1b[C", now=30.0)
-        self.assertEqual((62, 58), self.widths())
-        self.resizes()
+    def heights(self):
+        return tuple(self.model.sizes[pane][0] + 2 for pane in (PaneId.MANAGER_OMP, PaneId.HOST_SHELL))
+
+    def test_prefix_arrows_switch_agent_and_only_resize_when_moving_the_divider(self):
+        self.model.handle_input(P + b"\x1b[C", now=10.0)
+        self.assertIs(PaneId.WORKER_OMP, self.model.focus)
+        self.assertEqual([], self.resizes())
+        self.model.handle_input(P + b"\x1bOD", now=20.0)
+        self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
+        self.sender.sent.clear()
         self.model.handle_input(P + b"\x1b[A", now=40.0)
-        self.assertEqual([("manager_omp", 11, 60), ("worker_omp", 11, 56), ("host_shell", 12, 118)], self.resizes())
-        self.model.handle_input(P + b"\x1b[B", now=50.0)
-        self.model.handle_input(P + b"\x1bOB", now=60.0)
-        self.assertEqual([("manager_omp", 13, 60), ("worker_omp", 13, 56), ("host_shell", 10, 118)],
-                         self.resizes()[-3:])
+        self.assertEqual([("manager_omp", 11, 118), ("worker_omp", 11, 118), ("host_shell", 12, 118)], self.resizes())
         self.assertTrue(self.model.layout_dirty)
-        self.assertEqual({"resize"}, self.seen_kinds)  # nothing else, in particular no input keys
+        self.assertEqual([], self.sender.of("input"))
 
     def test_bare_arrows_repeat_for_a_second_and_are_never_forwarded_then(self):
-        self.model.handle_input(P + b"\x1b[D", now=10.0)
+        self.model.handle_input(P + b"\x1b[B", now=10.0)
         self.resizes()
-        self.model.handle_input(b"\x1b[D", now=10.9)
-        self.model.handle_input(b"\x1b[D\x1b[D", now=11.8)  # each arrow renews the window
-        self.assertEqual((52, 68), self.widths())
+        self.model.handle_input(b"\x1b[B", now=10.9)
+        self.model.handle_input(b"\x1b[B\x1b[B", now=11.8)  # each arrow renews the window
+        self.assertEqual((18, 9), self.heights())
         self.assertEqual({"resize"}, set(self.kinds()))
         self.assertIn("←↑↓→", self.model.footer())
         self.assertTrue(self.model.resize_repeat_active)
         self.resizes()
-        self.model.handle_input(b"\x1b[D", now=12.9)  # 1.1 s after the last one: a normal key again
-        self.assertEqual([("input", {"pane": "manager_omp"}, b"\x1b[D")], self.sender.sent)
-        self.assertEqual((52, 68), self.widths())
+        self.model.handle_input(b"\x1b[B", now=12.9)  # 1.1 s after the last one: a normal key again
+        self.assertEqual([("input", {"pane": "manager_omp"}, b"\x1b[B")], self.sender.sent)
+        self.assertEqual((18, 9), self.heights())
 
     def test_repeat_ends_on_any_other_key_and_only_the_arrow_prefix_starts_it(self):
-        self.model.handle_input(P + b"\x1b[D", now=1.0)
+        self.model.handle_input(P + b"\x1b[B", now=1.0)
         self.resizes()
-        self.model.handle_input(b"\x1b[Da\x1b[D", now=1.2)  # arrow, then 'a' ends the repeat, the next arrow is a key
-        self.assertEqual(["resize", "resize", "input"], self.kinds())  # one arrow resized, the rest is forwarded verbatim
-        self.assertEqual([b"a\x1b[D"], [p for k, _, p in self.sender.sent if k == "input"])
+        self.model.handle_input(b"\x1b[Ba\x1b[B", now=1.2)  # arrow, then 'a' ends the repeat, the next arrow is a key
+        self.assertEqual(["resize"] * 3 + ["input"], self.kinds())
+        self.assertEqual([b"a\x1b[B"], [p for k, _, p in self.sender.sent if k == "input"])
         self.sender.sent.clear()
-        self.model.handle_input(b"\x1b[D", now=1.3)  # the repeat is over: a plain key now
-        self.assertEqual([b"\x1b[D"], [p for k, _, p in self.sender.sent if k == "input"])
+        self.model.handle_input(b"\x1b[B", now=1.3)  # the repeat is over: a plain key now
+        self.assertEqual([b"\x1b[B"], [p for k, _, p in self.sender.sent if k == "input"])
         self.sender.sent.clear()
         for opener in (P + b"r", P + b"z", P + b"="):
             self.model.handle_input(opener, now=5.0)
@@ -1485,20 +1554,20 @@ class SplitModelTests(unittest.TestCase):
             self.sender.sent.clear()
 
     def test_mouse_between_repeat_arrows_keeps_it_but_paste_and_scroll_mode_end_it(self):
-        self.model.handle_input(P + b"\x1b[D", now=1.0)
+        self.model.handle_input(P + b"\x1b[B", now=1.0)
         self.model.handle_input(b"\x1b[<64;5;5M", now=1.1)  # wheel over the manager
         self.resizes()
-        self.model.handle_input(b"\x1b[D", now=1.2)
+        self.model.handle_input(b"\x1b[B", now=1.2)
         self.assertEqual({"resize"}, set(self.kinds()))
         self.model.handle_input(b"\x1b[200~x\x1b[201~", now=1.3)
         self.sender.sent.clear()
-        self.model.handle_input(b"\x1b[D", now=1.4)
+        self.model.handle_input(b"\x1b[B", now=1.4)
         self.assertEqual(["input"], self.kinds())
         self.sender.sent.clear()
-        self.model.handle_input(P + b"\x1b[D", now=2.0)
+        self.model.handle_input(P + b"\x1b[B", now=2.0)
         self.model.handle_input(P + b"[", now=2.1)
         self.sender.sent.clear()
-        self.model.handle_input(b"\x1b[D", now=2.2)  # scroll mode owns bare arrows
+        self.model.handle_input(b"\x1b[B", now=2.2)  # scroll mode owns bare arrows
         self.assertEqual([], self.kinds())
 
     def test_repeat_hint_leaves_the_footer_after_the_window(self):
@@ -1511,18 +1580,15 @@ class SplitModelTests(unittest.TestCase):
 
     def test_dividers_stop_at_the_minimum_pane_size_with_a_notice(self):
         for i in range(60):
-            self.model.handle_input(P + b"\x1b[D", now=float(i))
-        self.assertEqual(12, self.widths()[0])
-        self.assertIn("최소", self.model.notice)
-        for i in range(60):
             self.model.handle_input(P + b"\x1b[B", now=float(i))
-        self.assertEqual(3, self.model.sizes[PaneId.HOST_SHELL][0])  # host keeps 3 inner rows at the limit
-        self.assertEqual(10, self.model.sizes[PaneId.MANAGER_OMP][1])  # manager kept its 10 inner columns
+        self.assertEqual(3, self.model.sizes[PaneId.HOST_SHELL][0])
+        self.assertEqual((120, 120), self.widths())
+        self.assertIn("최소", self.model.notice)
 
     def test_layout_follows_window_resizes_proportionally(self):
         self.model.layout = Layout(0.25, 0.7)
         self.model.resize(40, 200)
-        self.assertEqual(50, self.model.sizes[PaneId.MANAGER_OMP][1] + 2)
+        self.assertEqual(200, self.model.sizes[PaneId.MANAGER_OMP][1] + 2)
         self.assertEqual(int(37 * 0.7 + 0.5), self.model.sizes[PaneId.MANAGER_OMP][0] + 2)
         sent = {f["pane"]: (f["rows"], f["cols"]) for _, f, _ in self.sender.of("resize")[-3:]}
         self.assertEqual({p.value: s for p, s in self.model.sizes.items()}, sent)
@@ -1537,37 +1603,31 @@ class SplitModelTests(unittest.TestCase):
     def release(self, x, y):
         self.model.handle_input(sgr(0, x, y, True))
 
-    def test_drag_moves_the_vertical_divider_with_debounced_resize_frames(self):
-        self.press(60, 8)  # manager's right border, inside the top row
+    def test_drag_moves_the_height_divider_with_debounced_resize_frames(self):
+        self.press(5, 16)
         self.assertTrue(self.model.drag_active)
+        self.move(5, 21)
+        self.assertEqual([("manager_omp", 17, 118), ("worker_omp", 17, 118), ("host_shell", 6, 118)], self.resizes())
+        self.now[0] = 0.01
+        self.move(5, 22)
         self.assertEqual([], self.sender.sent)
-        self.move(41, 8)  # leading edge: goes out at once
-        self.assertEqual([("manager_omp", 12, 39), ("worker_omp", 12, 77)], self.resizes())
-        for x, t in ((42, 0.01), (43, 0.02), (44, 0.03)):
-            self.now[0] = t
-            self.move(x, 8)
-        self.assertEqual([], self.sender.sent, "dragging must not flood the backend")
-        self.assertEqual(42, self.model.sizes[PaneId.MANAGER_OMP][1])  # the divider follows the pointer locally
-        self.model.flush_resizes()
-        self.assertEqual([], self.sender.sent, "still inside the debounce window")
         self.now[0] = 0.5
         self.model.flush_resizes()
-        self.assertEqual([("manager_omp", 12, 42), ("worker_omp", 12, 74)], self.resizes())
-        self.now[0] = 0.51
-        self.release(50, 12)
+        self.assertEqual([("manager_omp", 18, 118), ("worker_omp", 18, 118), ("host_shell", 5, 118)], self.resizes())
+        self.release(5, 20)
         self.assertFalse(self.model.drag_active)
-        self.assertEqual([("manager_omp", 12, 48), ("worker_omp", 12, 68)], self.resizes())
         self.assertTrue(self.model.layout_dirty)
-        self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
+        self.assertEqual([], self.sender.of("input"))
 
-    def test_drag_grabbing_the_worker_side_border_and_clamping(self):
-        self.press(61, 3)  # worker's left border at the title line
-        self.move(1, 3)
-        self.assertEqual(12, self.widths()[0])
-        self.move(200, 3)
-        self.assertEqual(12, self.widths()[1])
-        self.release(70, 3)
-        self.assertEqual(69, self.widths()[0])  # worker border grabbed (offset 0): divider at the pointer column
+    def test_agent_side_border_has_no_width_drag(self):
+        self.model.set_focus(PaneId.WORKER_OMP)
+        self.sender.sent.clear()
+        self.press(1, 8)
+        self.move(60, 8)
+        self.release(60, 8)
+        self.assertFalse(self.model.drag_active)
+        self.assertEqual((120, 120), self.widths())
+        self.assertEqual([], self.sender.sent)
 
     def test_drag_moves_the_horizontal_divider(self):
         self.press(5, 16)  # bottom border of the top row
@@ -1575,7 +1635,7 @@ class SplitModelTests(unittest.TestCase):
         self.release(5, 21)
         top = pane_boxes(30, 120, self.model.layout)[PaneId.MANAGER_OMP][2]
         self.assertEqual(19, top)
-        self.assertEqual((17, 58), self.model.sizes[PaneId.MANAGER_OMP])
+        self.assertEqual((17, 118), self.model.sizes[PaneId.MANAGER_OMP])
         self.assertEqual((6, 118), self.model.sizes[PaneId.HOST_SHELL])
         self.press(5, 22)  # host's top border (the divider now sits lower) grabs it too
         self.move(5, 2)
@@ -1584,40 +1644,38 @@ class SplitModelTests(unittest.TestCase):
 
     def test_divider_clicks_never_reach_panes_or_change_focus(self):
         for pane in ("manager_omp", "worker_omp", "host_shell"):
-            self.model.on_display(display(pane, b"\x1b[?1000h\x1b[?1006h"))  # apps that track the mouse
+            self.model.on_display(display(pane, b"\x1b[?1000h\x1b[?1006h"))
         self.sender.sent.clear()
-        for x, y in ((60, 8), (61, 8), (5, 16), (5, 17), (90, 16), (61, 3)):
+        for x, y in ((5, 16), (5, 17), (90, 16)):
             self.press(x, y)
             self.release(x, y)
         self.assertEqual([], self.sender.sent)
         self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
         self.assertFalse(self.model.drag_active)
-        self.press(61, 8)  # worker border again: a plain click never focuses the worker
-        self.release(61, 8)
-        self.assertEqual([], self.kinds())
 
     def test_lost_release_and_capture_toggle_end_the_drag(self):
-        self.press(60, 8)
+        self.press(5, 16)
         self.model.handle_input(sgr(35, 30, 8))  # motion with no button held
         self.assertFalse(self.model.drag_active)
-        self.press(60, 8)
+        self.press(5, 16)
         self.model.handle_input(P + b"m")
         self.assertFalse(self.model.drag_active)
         self.model.handle_input(P + b"m")
-        self.press(60, 8)
-        self.model.handle_input(P + b"?")
+        self.press(5, 16)
+        self.model.handle_input(P + b"\x1bOP")
         self.assertFalse(self.model.drag_active)
 
     def test_press_inside_a_pane_still_focuses_and_wheel_over_border_is_ignored(self):
+        self.model.set_focus(PaneId.HOST_SHELL)
+        self.sender.sent.clear()
         self.press(90, 8)
         self.release(90, 8)
-        self.assertIs(PaneId.WORKER_OMP, self.model.focus)
+        self.assertIs(PaneId.MANAGER_OMP, self.model.focus)
         self.sender.sent.clear()
-        self.model.handle_input(sgr(64, 60, 8))
+        self.model.handle_input(sgr(64, 1, 8))
         self.assertEqual([], self.sender.sent)
         self.assertFalse(self.model.drag_active)
 
-    # -- zoom / reset ----------------------------------------------------------------------------------------------
     def test_zoom_toggle_hides_other_panes_and_restores(self):
         self.model.handle_input(P + b"2")
         self.sender.sent.clear()
@@ -1630,19 +1688,19 @@ class SplitModelTests(unittest.TestCase):
         self.model.handle_input(sgr(0, 5, 8, True))
         self.assertIs(PaneId.WORKER_OMP, self.model.focus)
         self.assertEqual([], self.sender.sent)
-        self.model.handle_input(P + b"\x1b[D")  # dividers do not move while zoomed
+        self.model.handle_input(P + b"\x1b[B")  # dividers do not move while zoomed
         self.assertEqual([], self.sender.sent)
         self.assertIn("확대", self.model.notice)
         self.model.handle_input(P + b"z")
         self.assertIsNone(self.model.zoom)
-        self.assertEqual([("worker_omp", 12, 58)], self.resizes())
+        self.assertEqual([("worker_omp", 12, 118)], self.resizes())
 
     def test_zoom_follows_focus_changes(self):
         self.model.handle_input(P + b"z")
         self.resizes()
         self.model.handle_input(P + b"3")
         self.assertIs(PaneId.HOST_SHELL, self.model.zoom)
-        self.assertEqual({"manager_omp": (12, 58), "host_shell": (25, 118)},
+        self.assertEqual({"manager_omp": (12, 118), "host_shell": (25, 118)},
                          {p: (r, c) for p, r, c in self.resizes()})
         self.model.pending.clear()  # (the fake sender never answers the focus request)
         self.model.apply_snapshot(snapshot(focus="worker_omp"))  # backend-driven focus
@@ -1706,13 +1764,13 @@ class SplitModelTests(unittest.TestCase):
 CTRL = lambda ch: bytes([ord(ch) & 0x1F])  # noqa: E731
 HANGUL_HINT = "한글 입력 상태: Ctrl-] 뒤 자모 + Space (예: ㅂ Space = q detach), Ctrl 조합(Ctrl-] Ctrl-q), Ctrl-] Space 메뉴"
 # letter -> Ctrl alias (handoff/mouse move off the ambiguous Ctrl-h/Ctrl-m)
-CTRL_ALIAS = {"q": "q", "t": "t", "c": "y", "r": "r", "z": "z", "h": "o", "m": "e"}
+CTRL_ALIAS = {"q": "q", "t": "t", "c": "y", "r": "r", "z": "z", "H": "o", "m": "e"}
 AMBIGUOUS_CTRL = (b"\x08", b"\x09", b"\x0a", b"\x0d", b"\x1b")  # Ctrl-h/i/j/m/[ = Backspace/Tab/LF/Enter/Esc
-MENU_ORDER = ("[", "z", "t", "c", "h", "r", "m", "=", "?", "q")  # digits 1..9,0
+MENU_ORDER = ("[", "z", "t", "c", "H", "r", "m", "=", "F1", "q")  # digits 1..9,0
 
 
 def _effects(model, sender):
-    return (model.quit, model.zoom, model.mouse_capture, model.help_open, model.scroll_pane,
+    return (model.quit, model.zoom, model.mouse_capture, model.help_open or model.menu_help is not None, model.scroll_pane,
             [x[0] for x in sender.sent])
 
 
@@ -1761,7 +1819,7 @@ class CtrlAliasTests(unittest.TestCase):
     def test_plain_letters_still_work_in_english_mode(self):
         for key, check in ((b"q", lambda m, s: m.quit), (b"z", lambda m, s: m.zoom is not None),
                            (b"m", lambda m, s: not m.mouse_capture), (b"t", lambda m, s: s.of("takeover_request")),
-                           (b"c", lambda m, s: s.of("takeover_confirm")), (b"h", lambda m, s: s.of("handoff")),
+                           (b"c", lambda m, s: s.of("takeover_confirm")), (b"H", lambda m, s: s.of("handoff")),
                            (b"r", lambda m, s: m.take_mouse_reassert())):
             model, sender = make()
             model.handle_input(P + key)
@@ -2038,7 +2096,7 @@ class JamoAfterPrefixTests(unittest.TestCase):
                 model.handle_input(P + jamo.encode() + b" ", now=0.0)
                 self.assertNotEqual(before, getattr(model, attr))
                 self.assertEqual([], sender.of("input"))
-        for jamo, kind in (("ㅅ", "takeover_request"), ("ㅊ", "takeover_confirm"), ("ㅗ", "handoff")):
+        for jamo, kind in (("ㅅ", "takeover_request"), ("ㅊ", "takeover_confirm"), ("ㅗ", "focus")):
             with self.subTest(jamo=jamo):
                 model, sender = make()
                 model.handle_input(P + jamo.encode() + b" ", now=0.0)
@@ -2187,15 +2245,15 @@ class CommandMenuTests(unittest.TestCase):
                     model.handle_input(b"\x1b[B")
                 self.assertEqual(digit_index, model.menu_index)
                 model.handle_input(b"\r")
-                self.assertFalse(model.menu_open)
+                self.assertEqual(key == "F1", model.menu_open)
                 ref, ref_sender = make()
-                ref.handle_input(P + key.encode())
+                ref.handle_input(P + (b"\x1bOP" if key == "F1" else key.encode()))
                 self.assertEqual(_effects(ref, ref_sender), _effects(model, sender))
 
     def test_arrow_wraparound_and_ss3_arrows_and_newline_enter(self):
         model, sender = self.open()
         model.handle_input(b"\x1b[A")
-        self.assertEqual(len(MENU_ORDER) - 1, model.menu_index)  # wraps to detach
+        self.assertEqual(26, model.menu_index)  # wraps to PgUp
         model.handle_input(b"\x1bOB")
         self.assertEqual(0, model.menu_index)
         model.handle_input(b"\x1bOB\x1b[B\x1b[A")
@@ -2208,9 +2266,9 @@ class CommandMenuTests(unittest.TestCase):
             with self.subTest(digit=chr(digit), key=key):
                 model, sender = self.open()
                 model.handle_input(bytes([digit]))
-                self.assertFalse(model.menu_open)
+                self.assertEqual(key == "F1", model.menu_open)
                 ref, ref_sender = make()
-                ref.handle_input(P + key.encode())
+                ref.handle_input(P + (b"\x1bOP" if key == "F1" else key.encode()))
                 self.assertEqual(_effects(ref, ref_sender), _effects(model, sender))
                 self.assertEqual([], sender.of("input"))
 
@@ -2260,7 +2318,7 @@ class CommandMenuTests(unittest.TestCase):
     def test_menu_stays_ime_neutral_help_item_opens_help_and_footer_lists_menu(self):
         model, sender = self.open()
         model.handle_input(b"9")
-        self.assertTrue(model.help_open)
+        self.assertIsNotNone(model.menu_help)
         text = "\n".join(HELP_LINES)
         for needle in ("Ctrl-q", "Ctrl-t", "Ctrl-y", "Ctrl-o", "Ctrl-r", "Ctrl-e", "Ctrl-z", "Space", "한글"):
             self.assertIn(needle, text)
@@ -2524,7 +2582,7 @@ class CtrlDGuardTests(unittest.TestCase):
         model.handle_input(b"q", now=0.7)
         model.handle_input(b"\x04", now=0.8)
         self.assertEqual([], sender.of("input"))
-        model.handle_input(P + b"?", now=1.0)
+        model.handle_input(P + b"\x1bOP", now=1.0)
         model.handle_input(b"\x04", now=1.1)  # closes the overlay only
         self.assertFalse(model.help_open)
         self.assertEqual([], sender.of("input"))
@@ -2577,7 +2635,8 @@ class DragToCopyTests(unittest.TestCase):
         self.sender.sent.clear()
 
     def cell(self, pane, dx=0, dy=0):
-        top, left, _, _ = pane_boxes(self.model.rows, self.model.cols)[pane]
+        show_agent_for_mouse(self.model, self.sender, pane)
+        top, left, _, _ = self.model.visible_boxes()[pane]
         return left + 2 + dx, top + 2 + dy
 
     def mouse(self, pane, button, dx=0, dy=0, release=False):
@@ -2627,7 +2686,7 @@ class DragToCopyTests(unittest.TestCase):
     def test_selection_is_clamped_to_its_pane_and_never_crosses_into_others(self):
         pane = PaneId.MANAGER_OMP
         self.mouse(pane, 0, 0, 0)
-        x, y = self.cell(PaneId.WORKER_OMP, 3, 1)  # inside the other pane
+        x, y = self.cell(PaneId.HOST_SHELL, 3, 1)  # below the selected agent, inside the host
         self.model.handle_input(sgr(32, x, y))
         self.model.handle_input(sgr(0, x, y, release=True))
         out = self.model.take_output()
@@ -2666,7 +2725,10 @@ class DragToCopyTests(unittest.TestCase):
         self.model.on_display(display("worker_omp", b"\x1b[?1002h\x1b[?1006h"))
         self.sender.sent.clear()
         self.drag(PaneId.WORKER_OMP, (0, 0), (5, 0))
-        self.assertEqual([b"\x1b[<0;1;1M", b"\x1b[<32;6;1M", b"\x1b[<0;6;1m"], [d for _, _, d in self.sender.sent])
+        self.assertEqual([("focus", {"pane": "worker_omp"}, b""),
+                          ("input", {"pane": "worker_omp"}, b"\x1b[<0;1;1M"),
+                          ("input", {"pane": "worker_omp"}, b"\x1b[<32;6;1M"),
+                          ("input", {"pane": "worker_omp"}, b"\x1b[<0;6;1m")], self.sender.sent)
         self.assertEqual(b"", self.model.take_output())
         self.assertEqual({}, self.model.selection_spans(PaneId.WORKER_OMP, 12))
 
@@ -2854,11 +2916,11 @@ class DragToCopyTests(unittest.TestCase):
         self.assertEqual(b"", self.model.take_output())  # capture off: the terminal's own selection
         self.model.handle_input(P + b"m")
         before = self.model.layout
-        _, left, _, width = pane_boxes(self.model.rows, self.model.cols)[PaneId.MANAGER_OMP]
-        top = pane_boxes(self.model.rows, self.model.cols)[PaneId.MANAGER_OMP][0]
-        self.model.handle_input(sgr(0, width, top + 3))  # on the vertical divider
-        self.model.handle_input(sgr(32, width + 6, top + 3))
-        self.model.handle_input(sgr(0, width + 6, top + 3, release=True))
+        top, _, height, _ = self.model.visible_boxes()[PaneId.MANAGER_OMP]
+        divider = top + height
+        self.model.handle_input(sgr(0, 5, divider))
+        self.model.handle_input(sgr(32, 5, divider + 2))
+        self.model.handle_input(sgr(0, 5, divider + 2, release=True))
         self.assertNotEqual(before, self.model.layout)
         self.assertEqual(b"", self.model.take_output())
 
@@ -3091,7 +3153,9 @@ class RestartExitedOmpTests(unittest.TestCase):
         model.handle_input(P + b" ")
         self.assertTrue(model.menu_open)
         sender.sent.clear()
-        model.handle_input(b"\x1b")  # menu closed; Enter inside the menu runs a menu item, never a restart
+        model.handle_input(b"\x1b", now=1)
+        model.flush_input(now=2)
+        self.assertFalse(model.menu_open)
         model.handle_input(P + b" ")
         model.handle_input(b"\r")  # first item = scroll mode
         self.assertEqual([], self.restarts(sender))
@@ -3105,7 +3169,7 @@ class RestartExitedOmpTests(unittest.TestCase):
 
     def test_help_overlay_keeps_key_swallowing_enter(self):
         model, sender = self.exited("manager_omp")
-        model.handle_input(P + b"?")
+        model.handle_input(P + b"\x1bOP")
         sender.sent.clear()
         model.handle_input(b"\r")  # closes the overlay only
         self.assertFalse(model.help_open)
@@ -3270,9 +3334,9 @@ MANAGER_WARNING = "manager가 사용 중입니다 — 진행 중인 명령은 �
 class KillHostTerminalTests(unittest.TestCase):
     """C-D63 (2): prefix k / Ctrl-k / ㅏ asks for confirmation; only the k forms confirm; kill_pane host_shell."""
 
-    OPEN = {"k": P + b"k", "K": P + b"K", "Ctrl-k": P + b"\x0b", "ㅏ Space": P + "ㅏ".encode() + b" "}
+    OPEN = {"K": P + b"K", "Ctrl-k": P + b"\x0b"}
 
-    def opened(self, form="k", focus="manager"):
+    def opened(self, form="K", focus="manager"):
         model, sender = make()
         if focus == "host":
             model.handle_input(P + b"3")
@@ -3299,8 +3363,8 @@ class KillHostTerminalTests(unittest.TestCase):
     def test_k_forms_confirm_with_exactly_one_kill_pane_host_shell(self):
         for open_form in self.OPEN:
             for confirm, data in (("k", b"k"), ("Ctrl-k", b"\x0b"), ("ㅏ", "ㅏ".encode()),
-                                  ("ㅏ Space", "ㅏ".encode() + b" "), ("prefix k", P + b"k"),
-                                  ("prefix Ctrl-k", P + b"\x0b"), ("prefix ㅏ Space", P + "ㅏ".encode() + b" ")):
+                                  ("ㅏ Space", "ㅏ".encode() + b" "), ("prefix k", P + b"K"),
+                                  ("prefix Ctrl-k", P + b"\x0b")):
                 with self.subTest(open=open_form, confirm=confirm):
                     model, sender = self.opened(open_form)
                     model.handle_input(data)
@@ -3313,11 +3377,11 @@ class KillHostTerminalTests(unittest.TestCase):
         """C-D63 review R3: auto-repeat / typed text / an unbracketed paste starting with k cancels, sends nothing."""
         k_ko = "ㅏ".encode()
         extras = {"kk": b"kk", "kkk": b"kkk", "kill": b"kill", "k Enter": b"k\r", "unbracketed paste": b"kubectl get pods\n",
-                  "Ctrl-k Ctrl-k": b"\x0b\x0b", "k Ctrl-k": b"k\x0b", "prefix k k": P + b"kk", "ㅏ k": k_ko + b"k",
+                  "Ctrl-k Ctrl-k": b"\x0b\x0b", "k Ctrl-k": b"k\x0b", "prefix k k": P + b"Kk", "ㅏ k": k_ko + b"k",
                   "ㅏㅏ": k_ko + k_ko, "k wheel": b"k\x1b[<64;5;5M"}
         for name, data in extras.items():
             with self.subTest(extra=name):
-                model, sender = self.opened("k")
+                model, sender = self.opened("K")
                 model.handle_input(data, now=0.0)
                 model.flush_input(now=1.0)
                 self.assertFalse(model.kill_confirm_open)
@@ -3328,28 +3392,28 @@ class KillHostTerminalTests(unittest.TestCase):
                 model.handle_input(b"ls\r")  # back to normal
                 self.assertEqual([b"ls\r"], [s[2] for s in sender.of("input")])
         for name, data in {"k": b"k", "Ctrl-k": b"\x0b", "ㅏ Space": k_ko + b" ", "ㅏ Enter": k_ko + b"\r",
-                           "prefix k": P + b"k", "prefix Ctrl-k": P + b"\x0b"}.items():
+                           "prefix k": P + b"K", "prefix Ctrl-k": P + b"\x0b"}.items():
             with self.subTest(single=name):
-                model, sender = self.opened("k")
+                model, sender = self.opened("K")
                 model.handle_input(data)
                 self.assertEqual([("kill_pane", {"pane": "host_shell"}, b"")], self.kills(sender))
                 self.assertEqual([], sender.of("input"))
 
     def test_two_separate_k_keys_still_confirm_on_the_second_chunk(self):
-        model, sender = self.opened("k")
+        model, sender = self.opened("K")
         model.handle_input(P)  # a lone prefix leaves the confirmation open
         self.assertTrue(model.kill_confirm_open)
-        model.handle_input(b"k")
+        model.handle_input(b"K")
         self.assertEqual(1, len(self.kills(sender)))
 
     def test_nothing_else_confirms_and_cancel_sends_nothing(self):
-        cancels = {"Esc": b"\x1b", "Enter": b"\r", "LF": b"\n", "x": b"x", "Space": b" ", "Tab": b"\t", "Ctrl-c": b"\x03",
+        cancels = {"prefix ㅏ": P + "ㅏ".encode(), "Esc": b"\x1b", "Enter": b"\r", "LF": b"\n", "x": b"x", "Space": b" ", "Tab": b"\t", "Ctrl-c": b"\x03",
                    "arrow": b"\x1b[A", "digit": b"1", "q": b"q", "Ctrl-q": b"\x11", "ㅂ": "ㅂ".encode(),
                    "paste": b"\x1b[200~k\x1b[201~", "wheel": b"\x1b[<64;5;5M", "click": b"\x1b[<0;5;5M",
                    "shift-pgup": b"\x1b[5;2~", "prefix x": P + b"x", "prefix q": P + b"q", "prefix Space": P + b" "}
         for name, data in cancels.items():
             with self.subTest(cancel=name):
-                model, sender = self.opened("k")
+                model, sender = self.opened("K")
                 model.handle_input(data, now=0.0)
                 model.flush_input(now=1.0)
                 self.assertFalse(model.kill_confirm_open)
@@ -3363,7 +3427,7 @@ class KillHostTerminalTests(unittest.TestCase):
     def test_a_window_resize_cancels_the_confirmation_and_sends_nothing_to_a_pane(self):
         for size in ((44, 160), (20, 70), (5, 10)):  # larger, smaller, too small
             with self.subTest(size=size):
-                model, sender = self.opened("k")
+                model, sender = self.opened("K")
                 sender.sent.clear()
                 model.resize(*size)
                 self.assertFalse(model.kill_confirm_open)
@@ -3378,7 +3442,7 @@ class KillHostTerminalTests(unittest.TestCase):
     def test_works_whatever_pane_has_focus_and_keeps_the_focus(self):
         for focus in ("manager", "host"):
             with self.subTest(focus=focus):
-                model, sender = self.opened("k", focus)
+                model, sender = self.opened("K", focus)
                 before = model.focus
                 model.handle_input(b"k")
                 self.assertEqual([("kill_pane", {"pane": "host_shell"}, b"")], self.kills(sender))
@@ -3391,7 +3455,7 @@ class KillHostTerminalTests(unittest.TestCase):
                 snap = snapshot(owner=setup.get("owner", "user"))
                 snap["panes"]["host_shell"]["manager_command_in_flight"] = setup.get("manager_command_in_flight", False)
                 model.apply_snapshot(snap)
-                model.handle_input(P + b"k")
+                model.handle_input(P + b"K")
                 lines = model.kill_confirm_lines()
                 self.assertIn(MANAGER_WARNING, lines)
                 self.assertIn(CONFIRM_HEAD, "\n".join(lines))
@@ -3401,16 +3465,16 @@ class KillHostTerminalTests(unittest.TestCase):
         snap = snapshot()
         snap["panes"]["host_shell"]["manager_command_in_flight"] = False
         quiet.apply_snapshot(snap)
-        quiet.handle_input(P + b"k")
+        quiet.handle_input(P + b"K")
         self.assertNotIn(MANAGER_WARNING, quiet.kill_confirm_lines())
 
     def test_ok_result_shows_the_killed_notice_and_survivors(self):
-        model, sender = self.opened("k")
+        model, sender = self.opened("K")
         model.handle_input(b"k")
         model.on_result({"id": f"r{sender.count}", "ok": True, "pane": "host_shell", "killed": True, "survivors": []})
         self.assertEqual("host terminal 강제 종료됨 — Enter로 새 shell", model.notice)
         self.assertIn("Enter로 새 shell", model.footer())
-        other, other_sender = self.opened("k")
+        other, other_sender = self.opened("K")
         other.handle_input(b"k")
         other.on_result({"id": f"r{other_sender.count}", "ok": True, "survivors": [{"pid": 7}]})
         self.assertIn("1개", other.notice)
@@ -3419,20 +3483,20 @@ class KillHostTerminalTests(unittest.TestCase):
         for reason in ("pane_not_killable", "pane_exited", "kill_in_progress", "kill_failed", "backend_shutdown",
                        "not_attached", "pane_unavailable"):
             with self.subTest(reason=reason):
-                model, sender = self.opened("k")
+                model, sender = self.opened("K")
                 model.handle_input(b"k")
                 model.on_result({"id": f"r{sender.count}", "ok": False, "reason": reason, "detail": "why"})
                 for needle in (reason, "why", "HOST SHELL", "강제 종료"):
                     self.assertIn(needle, model.footer())
-                model.handle_input(P + b"k")
+                model.handle_input(P + b"K")
                 self.assertTrue(model.kill_confirm_open)
                 model.handle_input(b"k")
                 self.assertEqual(2, len(self.kills(sender)))
 
     def test_a_kill_in_flight_is_not_asked_for_again(self):
-        model, sender = self.opened("k")
+        model, sender = self.opened("K")
         model.handle_input(b"k")
-        model.handle_input(P + b"k")
+        model.handle_input(P + b"K")
         self.assertFalse(model.kill_confirm_open)
         self.assertIn("강제 종료 중", model.notice)
         self.assertEqual(1, len(self.kills(sender)))
@@ -3441,10 +3505,10 @@ class KillHostTerminalTests(unittest.TestCase):
         model, sender = make()
         model.handle_input(P + b" ")
         row = next(ln for ln in model.menu_lines() if "host terminal 강제 종료" in ln)
-        self.assertIn("Ctrl-] k", row)
+        self.assertIn("Ctrl-] K", row)
         self.assertIn("Ctrl-] Ctrl-k", row)
-        self.assertEqual(1, sum("강제 종료" in line and "prefix k" in line for line in HELP_LINES))
-        self.assertTrue(any("Ctrl-k" in line and "ㅏ" in line for line in HELP_LINES))
+        self.assertEqual(1, sum("강제 종료" in line and "prefix Ctrl-k" in line for line in HELP_LINES))
+        self.assertTrue(any("Ctrl-k" in line and " / K" in line for line in HELP_LINES))
         model.handle_input(b"\x0b")  # Ctrl-k inside the menu runs the row; the menu closes
         self.assertFalse(model.menu_open)
         self.assertTrue(model.kill_confirm_open)
@@ -3454,14 +3518,14 @@ class KillHostTerminalTests(unittest.TestCase):
         self.assertFalse(model.kill_confirm_open)
         # the ten numbered items keep their digits and the arrow cycle
         model.handle_input(P + b" ")
-        for digit, key in zip("1234567890", ("[", "z", "t", "c", "h", "r", "m", "=", "?", "q")):
+        for digit, key in zip("1234567890", ("[", "z", "t", "c", "H", "r", "m", "=", "F1", "q")):
             self.assertTrue(any(ln.lstrip("> ").startswith(digit) and f"Ctrl-] {key}" in ln for ln in model.menu_lines()))
         model.handle_input(b"\x1b[A")
-        self.assertEqual(9, model.menu_index)
+        self.assertEqual(26, model.menu_index)
 
     def test_exited_host_kill_is_asked_and_backend_refusal_shown(self):
         model, sender = host_exited()
-        model.handle_input(P + b"k")
+        model.handle_input(P + b"K")
         self.assertTrue(model.kill_confirm_open)
         model.handle_input(b"k")
         model.on_result({"id": f"r{sender.count}", "ok": False, "reason": "pane_exited", "detail": "already exited"})
@@ -3471,7 +3535,7 @@ class KillHostTerminalTests(unittest.TestCase):
         model, sender = make()
         model.handle_input(b"\x04", now=1.0)  # first Ctrl-d to the manager OMP is held, not sent
         self.assertEqual([], sender.of("input"))
-        model.handle_input(P + b"k", now=1.5)
+        model.handle_input(P + b"K", now=1.5)
         self.assertTrue(model.kill_confirm_open)
         self.assertIsNone(model._ctrl_d)
         model.handle_input(b"x", now=1.6)  # cancels the confirmation
@@ -3545,7 +3609,7 @@ class TaskWorkerStatusTests(unittest.TestCase):
         jobs.setdefault("panes", {}).setdefault("host_shell", {})["shell"] = {"held_reasons": ["manual_jobs"]}
         line = self.render(jobs).status_lines()[1]
         self.assertIn("wb-handoff", line)
-        self.assertIn("prefix h", line)
+        self.assertIn("prefix Ctrl-o", line)
         self.assertGreater(line.count("prefix t,c"), 1, line)
         self.assertNotIn("wb-handoff", self.render(base).status_lines()[1], "no jobs reported: no hint")
 
@@ -3838,7 +3902,7 @@ class PauseResumeTests(unittest.TestCase):
                 self.assertIn("일시정지 요청", self.model.notice)
 
     def test_every_other_input_cancels_without_sending(self):
-        cancels = {"Esc": b"\x1b", "Enter": b"\r", "x": b"x", "Space": b" ", "Ctrl-c": b"\x03", "arrow": b"\x1b[A",
+        cancels = {"prefix ㅏ": P + "ㅏ".encode(), "Esc": b"\x1b", "Enter": b"\r", "x": b"x", "Space": b" ", "Ctrl-c": b"\x03", "arrow": b"\x1b[A",
                    "digit": b"1", "k": b"k", "Ctrl-k": b"\x0b", "q": b"q", "ㅂ": "ㅂ".encode(),
                    "paste": b"\x1b[200~p\x1b[201~", "wheel": b"\x1b[<64;5;5M", "prefix x": P + b"x", "prefix q": P + b"q"}
         for name, data in cancels.items():
@@ -4007,11 +4071,11 @@ class PauseResumeTests(unittest.TestCase):
     def test_pause_and_kill_confirmations_never_overlap(self):
         self.state("active")
         self.model.handle_input(P + b"p")
-        self.model.handle_input(P + b"k")  # the kill key cancels the pause confirmation; it does not open the kill one
+        self.model.handle_input(P + b"K")  # the kill key cancels the pause confirmation; it does not open the kill one
         self.assertFalse(self.model.pause_confirm_open)
         self.assertFalse(self.model.kill_confirm_open)
         self.assertEqual([], self.sender.of("kill_pane"))
-        self.model.handle_input(P + b"k")
+        self.model.handle_input(P + b"K")
         self.model.handle_input(b"p")  # p does not confirm the kill
         self.assertFalse(self.model.kill_confirm_open)
         self.assertEqual([], self.sender.of("kill_pane"))

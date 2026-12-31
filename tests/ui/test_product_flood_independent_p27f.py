@@ -204,7 +204,7 @@ class CursorAfterHelpTests(unittest.TestCase):
         ui.drain(0.3)
         self.assertIsNot(last_cursor_state(bytes(ui.output)), False, "cursor hidden with a live focused pane")
         for closer in (b"q", b" ", b"\x1b"):  # any key closes the overlay (Esc is a held key: released by the flush timeout)
-            ui.send(P + b"?")
+            ui.send(P + b"\x1bOP")
             self.assertTrue(ui.wait_for(lambda: last_cursor_state(bytes(ui.output)) is False, 3), "help did not open")
             ui.drain(0.3)
             ui.send(closer)
@@ -226,7 +226,7 @@ class HelpEscRedrawTests(unittest.TestCase):
         h = Harness().start()
         self.addCleanup(h.close)
         ui = h.ui
-        ui.send(P + b"?")
+        ui.send(P + b"\x1bOP")
         time.sleep(0.05)
         ui.drain(1.0)
         self.assertIs(last_cursor_state(bytes(ui.output)), False, "help overlay not shown (cursor not hidden)")

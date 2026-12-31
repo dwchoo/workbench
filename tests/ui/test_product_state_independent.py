@@ -92,7 +92,7 @@ class TakeoverTests(unittest.TestCase):
         m.on_result(ui_v1.result(rid, True, shell={"input_owner": "user", "parent_mode": "manual_prompt"}))
         self.assertEqual(m.input_owner(), "user")
         self.assertIn("owner: user", m.status_lines()[0])
-        m.handle_input(bytes([PREFIX]) + b"h", now=2)
+        m.handle_input(bytes([PREFIX]) + b"H", now=2)
         rid = s.of("handoff")[-1][3]
         m.on_result(ui_v1.result(rid, True, shell={"input_owner": "manager", "parent_mode": "control_wait"}))
         self.assertEqual(m.input_owner(), "manager")
@@ -163,24 +163,27 @@ class ReplayQueryTests(unittest.TestCase):
 
 class GeometryTests(unittest.TestCase):
     def test_reported_pane_sizes_match_drawn_areas(self):
-        # C-D58 layout: manager | worker side by side on top, host shell across the full width below.
+        # Both tabs use the same top rectangle above the host shell.
         margins = set()
         for rows in (MIN_ROWS, 9, 12, 24, 30, 51):
             for cols in (MIN_COLS, 31, 80, 100, 101, 102, 200, 317):
                 inner = pane_inner_sizes(rows, cols)
                 rects = pane_rects(rows, cols)
+                self.assertEqual(set(rects), {PaneId.MANAGER_OMP, PaneId.HOST_SHELL})
+                worker = pane_rects(rows, cols, active_agent=PaneId.WORKER_OMP)
+                self.assertEqual(set(worker), {PaneId.WORKER_OMP, PaneId.HOST_SHELL})
                 for pane in PANES:
-                    top, left, height, width = rects[pane]
+                    top, left, height, width = (worker if pane is PaneId.WORKER_OMP else rects)[pane]
                     with self.subTest(rows=rows, cols=cols, pane=pane.value):
                         self.assertEqual(inner[pane], (height - 2, width - 2))
                         self.assertGreaterEqual(inner[pane][0], 1)
                         self.assertGreaterEqual(inner[pane][1], 1)
                 m_top, m_left, m_height, m_width = rects[PaneId.MANAGER_OMP]
-                w_top, w_left, w_height, w_width = rects[PaneId.WORKER_OMP]
+                w_top, w_left, w_height, w_width = worker[PaneId.WORKER_OMP]
                 h_top, h_left, h_height, h_width = rects[PaneId.HOST_SHELL]
                 with self.subTest(rows=rows, cols=cols, check="tiling"):
                     self.assertEqual(m_left, 0)
-                    self.assertEqual(w_left, m_left + m_width, "top panes overlap or leave a gap")
+                    self.assertEqual((w_left, w_width), (m_left, m_width))
                     self.assertEqual(w_left + w_width, cols, "top row does not span the full width")
                     self.assertEqual((m_top, m_height), (w_top, w_height), "top panes are not one row")
                     self.assertEqual((h_left, h_width), (0, cols), "host shell is not full width")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import codecs
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -20,10 +21,19 @@ from workbench.terminal.vt_g1.screen import STRING_MAX, TerminalScreen, make_str
 from workbench.ui.product.input import (PASTE_END, PREFIX, PASTE_START, Command, InputParser, Mouse, PageScroll, Paste,
                                        PasteRejected, Passthrough, _sequence_length)
 from workbench.ui.status_workbench.projection import _plain, summary_compatibility_text
-from workbench.ui.product.layout import (DEFAULT_LAYOUT, Layout, clamp_height, clamp_width, left_width,
-                                         top_height)
+from workbench.ui.product.shell_tabs import ShellTabs
+from workbench.ui.product.layout import DEFAULT_LAYOUT, Layout, clamp_height, top_height
 
 _PRIVATE_MODE = re.compile(rb"\x1b\[\?([0-9;]*)([hl])")
+_GRAB_DROPPED = object()  # a held press whose pane went away: its motion/release are swallowed
+PROMPT_LINES = ("직접 입력할까요?", "에이전트가 Host 사용 중", "승인 뒤 다시 입력하세요")
+PROMPT_YES, PROMPT_NO = "[ 예(Y) ]", "[ 아니요(N) ]"
+PROMPT_BUTTONS_COLS = 24  # both buttons and the two-cell gap
+PROMPT_FOOTER = "직접 입력 확인: y/예 클릭 = 인수 · n/Esc/아니요 = 취소 · 처음 입력은 전송되지 않음"
+PROMPT_CANCELLED_NOTICE = "직접 입력 취소 — 입력한 키는 전송되지 않음"
+PROMPT_SENT_NOTICE = "인수 요청 중 — 승인되면 다시 입력하세요 (처음 입력은 전송되지 않음)"
+PROMPT_PENDING_NOTICE = "인수 처리 중 — 응답 뒤 다시 입력하세요"
+PROMPT_DONE_NOTICE = "직접 입력 가능: 인수됨 — 다시 입력하세요"
 _PARTIAL_MODE = re.compile(rb"\x1b(?:\[(?:\?[0-9;]*)?)?$")
 # p27-cd69-review-01 P2-2: OSC 52 bodies are found on receipt. Plain (ESC ] 52 ;) and tmux-wrapped
 # (ESC P tmux; ESC ESC ] 52 ;) bodies both start after ``52;`` and end at BEL, ESC, CAN or SUB, as in the stream.
@@ -58,7 +68,7 @@ ALT_SCREEN_MODES = {47, 1047, 1049}
 MOUSE_TRACKING_MODES = {1000, 1002, 1003}  # one tracking-mode state, like a real terminal (see _track_bracketed)
 MOTION_MODES = {1002, 1003}  # the pane's app asked for motion reports (1002: while pressed, 1003: any)
 _TRACKED_MODES = {1, 1006} | MOUSE_TRACKING_MODES | ALT_SCREEN_MODES
-RESIZE_STEP_COLS, RESIZE_STEP_ROWS = 2, 1  # prefix + arrow moves a divider by this many cells (C-D59)
+RESIZE_STEP_ROWS = 1  # prefix Up/Down moves the agent/host divider by one row
 RESIZE_REPEAT_SECONDS = 1.0  # bare arrows keep resizing this long after the last prefix+arrow / repeated arrow
 DRAG_RESIZE_DEBOUNCE = 0.1  # while a divider is dragged, resize frames go out at most this often (+ one on release)
 _ARROWS = {"\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down",
@@ -67,8 +77,8 @@ _ARROWS = {"\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down",
 # arrows, Tab/Enter/Esc/Space pass through. Ctrl-h/i/j/m/[ collide with Backspace/Tab/LF/Enter/Esc, so handoff and
 # mouse use Ctrl-o / Ctrl-e instead; confirm uses Ctrl-y (yes), so Ctrl-c stays an unknown key (an interrupt reflex
 # must not confirm a takeover). The plain letters keep working in English mode.
-CTRL_ALIASES = {"\x11": "q", "\x14": "t", "\x19": "c", "\x0f": "h", "\x12": "r", "\x05": "m", "\x1a": "z",
-                "\x0b": "k",  # Ctrl-k: host terminal kill (C-D63); 0x0b collides with no other key here
+CTRL_ALIASES = {"\x11": "q", "\x14": "t", "\x19": "c", "\x0f": "H", "\x12": "r", "\x05": "m", "\x1a": "z",
+                "\x0b": "K",  # Ctrl-k: host terminal kill (C-D63); 0x0b collides with no other key here
                 "\x10": "p",  # Ctrl-p: automation pause/resume (CW-18 U5); 0x10 collides with no other key here
                 "\x18": "x"}  # Ctrl-x: stop the running Workbench command (CS-O10); 0x18 collides with no other key here
 HANGUL_HINT = "한글 입력 상태: Ctrl-] 뒤 자모 + Space (예: ㅂ Space = q detach), Ctrl 조합(Ctrl-] Ctrl-q), Ctrl-] Space 메뉴"
@@ -81,8 +91,8 @@ RESTARTING_NOTICE = "다시 시작 중…"
 RESTARTING_SHELL_MODE = "재시작 중 (shell 입력 받지 않음)"  # status line while the host shell restarts (keys are dropped)
 EXITED_KEYS_NOTICE = "OMP 종료됨 — Enter로 새 세션을 시작합니다 (다른 입력은 전달되지 않음)"
 HOST_EXITED_KEYS_NOTICE = "host terminal 종료됨 — Enter로 새 shell을 시작합니다 (다른 입력은 전달되지 않음)"
-# host terminal force kill (C-D63): prefix k / Ctrl-k / jamo ㅏ opens a confirmation; only the k forms confirm
-KILL_KEYS = ("k", "K")  # the command key after CTRL_ALIASES (Ctrl-k -> k; ㅏ -> k via the jamo table)
+# host terminal force kill (C-D63): prefix K / Ctrl-k opens a confirmation; only the k forms confirm
+KILL_KEYS = ("K", "k")  # the command key after CTRL_ALIASES (Ctrl-k -> K; plain k only confirms)
 KILL_CONFIRM_LINES = ("host terminal 강제 종료 확인", "",
                       "host terminal을 강제 종료합니다. 실행 중인 process가 모두 종료됩니다.",
                       "k: 종료 · Esc/다른 키: 취소")
@@ -97,7 +107,7 @@ AUTOMATION_PENDING_NOTICE = "자동화 일시정지/재개 요청 처리 중…"
 KILLED_NOTICE = "host terminal 강제 종료됨 — Enter로 새 shell"
 # shown below the numbered command menu: the menu cycle (digits 1-9,0, arrows) stays the 10 items above, so this row is
 # reached by Ctrl-k (the same key as after the prefix) instead of a digit
-KILL_MENU_ROW = ("host terminal 강제 종료 (확인 후 실행)", "k", "Ctrl-k")
+KILL_MENU_ROW = ("host terminal 강제 종료 (확인 후 실행)", "K", "Ctrl-k")
 # automation pause/resume (CW-18 U5, C-D66): prefix p / Ctrl-p / jamo ㅔ opens a confirmation; only the p forms confirm
 PAUSE_KEYS = ("p", "P")  # the command key after CTRL_ALIASES (Ctrl-p -> p; ㅔ -> p via the jamo table)
 PAUSE_CONFIRM_LINES = ("자동화 일시정지 확인", "", "자동화를 일시정지합니다 (p: 확인)",
@@ -109,13 +119,13 @@ RESUME_CONFIRM_FOOTER = "자동화 재개(대조 후) 확인: p(Ctrl-p·ㅔ) = �
 PAUSE_MENU_ROW = ("자동화 일시정지 / 재개 (확인 후 실행)", "p", "Ctrl-p")
 # stop the Workbench command running in the host terminal (CS-O10): prefix x / Ctrl-x / jamo ㅌ opens a confirmation;
 # only the x forms confirm. The target is the command the backend snapshot names (panes.host_shell.command); programs
-# the user started in the shell are not targets (Ctrl+C reaches them, prefix k ends the whole shell).
+# the user started in the shell are not targets (Ctrl+C reaches them, prefix K ends the whole shell).
 STOP_KEYS = ("x", "X")  # the command key after CTRL_ALIASES (Ctrl-x -> x; ㅌ -> x via the jamo table)
 STOP_LABEL_COLS = 60  # the command text in the confirmation is cut to this display width
 STOP_CONFIRM_FOOTER = "명령 중지 확인: x(Ctrl-x·ㅌ) = 중지 · Esc/다른 키 = 취소 · 키는 pane으로 전달되지 않음"
 STOP_CANCELLED_NOTICE = "확인이 취소되었습니다 — x 한 번만 눌러 확인"
 STOP_NO_COMMAND_NOTICE = ("중지할 Workbench 명령이 없습니다 — 직접 실행한 프로그램은 Ctrl+C, "
-                          "host terminal 전체는 prefix k")
+                          "host terminal 전체는 prefix Ctrl-k")
 STOP_ALREADY_NOTICE = "명령 중지 진행 중 — 종료 확인을 기다리세요"
 STOPPING_NOTICE = "명령 중지 요청 중…"
 STOP_RUNNING_NOTICE = "명령 중지 중… (SIGINT → SIGTERM → SIGKILL, 최대 약 20초) — 결과는 여기에 표시됩니다"
@@ -173,8 +183,8 @@ HELD_REASON_TEXT = {**TASK_HELD_TEXT,
                     "paused": "자동화 일시정지 중",
                     "target_not_connected": "상대 OMP가 연결되지 않음"}
 JOB_HELD_HINT = ("해제: prefix t,c로 인수 → jobs 종료(fg/kill) → host shell에서 wb-handoff 다시 실행 → "
-                 "prefix h로 manager에 반환 → prefix t,c로 다시 인수(빈 prompt)")
-JOB_HELD_TASK_NOTE = "jobs 정리: prefix t,c 인수 → wb-handoff → prefix h → prefix t,c 재인수"
+                 "prefix Ctrl-o로 manager에 반환 → prefix t,c로 다시 인수(빈 prompt)")
+JOB_HELD_TASK_NOTE = "jobs 정리: prefix t,c 인수 → wb-handoff → prefix Ctrl-o → prefix t,c 재인수"
 TASK_CLOSED_TEXT = {"done": "완료", "cancelled": "취소됨", "superseded_by_new_task": "새 작업으로 대체"}
 INTERRUPTION_TEXT = {"requesting": "중단 요청 중", "requested": "중단 요청됨", "confirmed": "중단 확인됨",
                      "unknown": "중단 확인 불명", "request_failed": "중단 요청 실패"}
@@ -185,13 +195,26 @@ MENU_ITEMS = (
     ("z", "focus pane 확대/복원", "z", "Ctrl-z"),
     ("t", "host shell 인수 요청", "t", "Ctrl-t"),
     ("c", "인수 확인 (요청 후)", "c", "Ctrl-y"),
-    ("h", "host shell을 manager에게 되돌리기(handoff)", "h", "Ctrl-o"),
+    ("H", "host shell을 manager에게 되돌리기(handoff)", "H", "Ctrl-o"),
     ("r", "focus pane 다시 그리기", "r", "Ctrl-r"),
     ("m", "마우스 캡처 켜기/끄기", "m", "Ctrl-e"),
     ("=", "배치 초기화", "=", ""),
-    ("?", "도움말", "?", ""),
+    ("F1", "도움말", "F1", ""),
     ("q", "detach (backend와 PTY는 계속 실행)", "q", "Ctrl-q"),
 )
+PALETTE = MENU_ITEMS + (
+    ("K", *KILL_MENU_ROW), ("p", *PAUSE_MENU_ROW), ("x", *STOP_MENU_ROW),
+    ("i", "셸 상세 · 담당 설정", "i", ""),
+    ("1", "Manager 탭", "1", ""), ("2", "Worker 탭", "2", ""),
+    ("3", "Host 셸", "3", ""), ("h", "이전 탭", "h", ""), ("l", "다음 탭", "l", ""),
+    ("j", "아래 셸", "j", ""), ("k", "위 마지막 agent", "k", ""), ("\t", "탭 순환", "Tab", ""),
+    ("\x1b[A", "위쪽 높이 줄이기", "↑", ""), ("\x1b[B", "위쪽 높이 늘리기", "↓", ""),
+    ("\x1b[D", "Manager 탭으로 이동", "←", ""), ("\x1b[C", "Worker 탭으로 이동", "→", ""),
+    ("\x1b[5~", "이전 페이지 스크롤", "PgUp", ""),
+)
+PALETTE_LABELS = {0: "출력 기록 보기", 1: "현재 창 확대 / 복원", 2: "셸 입력 인수 요청",
+                 3: "인수 확인", 4: "Manager에게 셸 반환", 5: "현재 창 다시 그리기",
+                 9: "연결 해제 · 작업 유지", 10: "강제 종료 · Host 셸 (확인)"}
 MENU_DIGITS = "1234567890"
 CATCHUP_NUDGE_SECONDS = 0.5  # repaint nudges while catch-ups repeat under a sustained flood: at most this often
 
@@ -203,25 +226,25 @@ CLIP_NONE, CLIP_COUNTED, CLIP_EXEMPT = 0, 1, 2  # backlog item: not in an OSC 52
 
 # Provisional key choices (UR-UX will review). Shown only in the help overlay.
 HELP_LINES = (
-    "Workbench 키 (임시 배치 — 사용자 UX 검토 대상)",
+    "Workbench 키 안내",
     "",
     "prefix = Ctrl-]   (그 외 모든 키는 focus된 pane에 원본 그대로 전달)",
     "  prefix prefix   prefix 바이트(0x1d)를 그대로 전송",
-    "  prefix 1/2/3    manager OMP / worker OMP / host shell로 focus",
-    "  prefix Tab      다음 pane으로 focus",
+    "  prefix 1/2/3    Manager 탭 / Worker 탭 / host shell로 focus",
+    "  prefix Tab      현재 영역 탭 순환 · h/l 이전/다음 탭 · j 셸 / k 마지막 agent",
     "  prefix t        host shell 사용자 인수 요청      (한글 입력 상태: prefix Ctrl-t)",
     "  prefix c        인수 확인 (요청 후)              (prefix Ctrl-y)",
-    "  prefix h        host shell을 manager에게 되돌리기(handoff)  (prefix Ctrl-o)",
+    "  prefix H        host shell을 manager에게 되돌리기(handoff)  (prefix Ctrl-o)",
     "  prefix r        focus pane 다시 그리기 요청      (prefix Ctrl-r)",
     "  prefix [        scroll 모드: focus pane의 지나간 출력 보기 (prefix PgUp 도 진입+한 페이지 위)",
     "  prefix m        마우스 캡처 켜기/끄기 (켜져 있으면 드래그: 복사 · 터미널 자체 선택은 Shift+드래그)  (prefix Ctrl-e)",
     "  prefix q        detach (backend와 PTY는 계속 실행)  (prefix Ctrl-q)",
     "  OMP pane의 Ctrl-d는 종료 방지: 2초 안에 한 번 더 누르면 전달 (host shell은 즉시)",
     "  종료된 OMP pane(종료됨 안내): 그 pane에서 Enter = 새 OMP 세션으로 다시 시작 (이전 대화는 새 OMP에서 /resume)",
-    "  host shell 종료 시: Enter = 새 shell 시작 · prefix k (Ctrl-k / ㅏ Space) = host terminal 강제 종료 (확인 필요)",
+    "  host shell 종료 시: Enter = 새 shell 시작 · prefix Ctrl-k / K = host terminal 강제 종료 (확인 필요)",
     "  prefix p        자동화 일시정지 / 재개(대조 후) (확인 필요)  (prefix Ctrl-p · 한글: ㅔ Space)",
     "  prefix x        실행 중인 Workbench 명령 중지 (확인 필요, 직접 실행한 프로그램은 Ctrl+C)  (prefix Ctrl-x · 한글: ㅌ Space)",
-    "  prefix ?        이 도움말 (아무 키로 닫기)",
+    "  prefix ?        명령 메뉴 · / 검색 · 메뉴 9 도움말",
     "  prefix Space    명령 메뉴: ↑/↓+Enter 또는 숫자 1-9/0 (Esc 취소) — 글자 키 없이 쓸 수 있음",
     "한글 IME: Ctrl-] 뒤 자모 + Space 로 영문 키 명령 (예: ㅂ Space = q detach, ㅋ = z; scroll 모드도 ㅓ/ㅏ/ㅎ/ㅂ),",
     "  또는 Ctrl을 누른 채 명령 키(Ctrl-] Ctrl-q), 숫자·Tab·[ = ? 방향키는 그대로, Ctrl-] Space 메뉴 (Ctrl-h/m/i/[ 는 제외)",
@@ -235,9 +258,9 @@ HELP_LINES = (
     "scroll 모드 (키는 pane으로 전달되지 않음, 새 출력이 와도 보던 위치 유지):",
     "  PgUp/PgDn 한 페이지   ↑/↓ (k/j) 한 줄   Home/g 맨 위   End/G 맨 아래(live)   q/Esc 종료",
 
-    "배치: 위 = manager OMP | worker OMP, 아래 = host shell 전체 폭.",
-    "  경계 조절: 마우스로 pane 사이 경계선 드래그 · prefix ←/→ manager|worker 폭 · prefix ↑/↓ 위|host 높이",
-    "  (prefix 방향키 뒤 1초 안의 방향키는 계속 조절)  prefix z(Ctrl-z) focus pane 확대/복원  prefix = 배치 초기화",
+    "배치: 위 = Manager / Worker 탭 한 개, 아래 = host shell 전체 폭.",
+    "  탭 전환: 탭 이름 클릭 · prefix ←/→ Manager/Worker · prefix ↑/↓ 위|host 높이 조절",
+    "  (prefix 방향키 뒤 1초간 방향키 반복 가능)  prefix z(Ctrl-z) focus pane 확대/복원  prefix = 배치 초기화",
     "focus 변경은 host 입력 owner를 바꾸지 않는다.",
 )
 
@@ -313,11 +336,9 @@ def _tiled_boxes(rows: int, cols: int, layout: Layout) -> dict[PaneId, tuple[int
     body = max(2, rows - HEADER_ROWS - FOOTER_ROWS)
     top_h = top_height(body, layout.row_ratio)
     bottom_height = max(1, body - top_h)
-    left_w = left_width(cols, layout.col_ratio)
-    right_width = max(1, cols - left_w)
     bottom = HEADER_ROWS + top_h
-    return {PaneId.MANAGER_OMP: (HEADER_ROWS, 0, top_h, left_w),
-            PaneId.WORKER_OMP: (HEADER_ROWS, left_w, top_h, right_width),
+    return {PaneId.MANAGER_OMP: (HEADER_ROWS, 0, top_h, max(1, cols)),
+            PaneId.WORKER_OMP: (HEADER_ROWS, 0, top_h, max(1, cols)),
             PaneId.HOST_SHELL: (bottom, 0, bottom_height, max(1, cols))}
 
 
@@ -326,16 +347,13 @@ def _zoom_box(rows: int, cols: int) -> tuple[int, int, int, int]:
 
 
 def pane_boxes(rows: int, cols: int, layout: Layout = DEFAULT_LAYOUT,
-               zoom: PaneId | None = None) -> dict[PaneId, tuple[int, int, int, int]]:
-    """(top, left, height, width) of each *visible* pane including its border (C-D58 layout, C-D59 splits).
-
-    Top row: manager OMP (left) and worker OMP (right), about half the width each by default. Bottom: host shell
-    across the full width. The top row gets the extra row on an odd body height. ``layout`` moves the two
-    dividers (clamped so every pane keeps a usable inner size); ``zoom`` shows only that pane over the whole body.
-    """
+               zoom: PaneId | None = None,
+               active_agent: PaneId = PaneId.MANAGER_OMP) -> dict[PaneId, tuple[int, int, int, int]]:
+    """Visible boxes: the active full-width agent tab above the host, or one zoomed pane."""
     if zoom is not None:
         return {zoom: _zoom_box(rows, cols)}
-    return _tiled_boxes(rows, cols, layout)
+    boxes = _tiled_boxes(rows, cols, layout)
+    return {active_agent: boxes[active_agent], PaneId.HOST_SHELL: boxes[PaneId.HOST_SHELL]}
 
 
 def pane_inner_sizes(rows: int, cols: int, layout: Layout = DEFAULT_LAYOUT,
@@ -462,6 +480,35 @@ class PaneView:
             self.tail_bytes += size
 
 
+@dataclass
+class HostPanel:
+    focus_key: bytes = b""
+    painted_tabs: tuple | None = None
+    hits: tuple = ()
+    page: int = 0
+    last: int = 0
+
+    def layout(self, rows: int, cols: int, title: str, details: list[str], actions: str) -> list[str]:
+        lines = []
+        for text in details:
+            start = used = 0
+            for index, char in enumerate(text):
+                size = max(0, wcswidth(char))
+                if used + size > cols - 2:
+                    lines.append(text[start:index])
+                    start, used = index, 0
+                used += size
+            if text:
+                lines.append(text[start:])
+        height = rows - 3
+        self.last = max(0, (len(lines) - 1) // height)
+        self.page = min(self.page, self.last)
+        start = self.page * height
+        body = lines[start:start + height]
+        return [f"{title} {self.page + 1}/{self.last + 1}", *body, *([""] * (height - len(body))),
+                actions, "↑↓ 페이지 · Esc 닫기"]
+
+
 class ProductModel:
     def __init__(self, sender: Sender, rows: int, cols: int, *, clock: Callable[[], float] = time.time,
                  monotonic: Callable[[], float] = time.monotonic, environ: Mapping[str, str] | None = None):
@@ -473,12 +520,20 @@ class ProductModel:
         self._mono = monotonic
         self.rows, self.cols = rows, cols
         self.focus = PaneId.MANAGER_OMP
+        self.active_agent = PaneId.MANAGER_OMP
         self.state: dict[str, Any] = {}
         self.last_seen: float | None = None
         self.notice = ""
         self.help_open = False
-        self.menu_open = False  # prefix Space command menu (IME-neutral: arrows/Enter/digits/Esc only)
+        self.menu_open = False
         self.menu_index = 0
+        self.menu_warning = ""
+        self.menu_draw_failed = False
+        self.menu_help = None
+        self.menu_query = None
+        self.menu_decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.host_panel: HostPanel | None = None
+        self.host_request = ""
         self.kill_confirm_open = False  # host terminal kill confirmation (C-D63): modal like the menu
         self.pause_confirm: str | None = None  # automation "pause" / "resume" confirmation (CW-18 U5): same kind of modal
         self.stop_confirm: dict[str, str] | None = None  # command stop confirmation (CS-O10): the command shown {command_id, owner, label}
@@ -488,13 +543,16 @@ class ProductModel:
         self._mouse_reassert = False  # prefix r: the app loop re-sends the outer mouse mode once
         self.quit = False
         self.closed_reason: str | None = None
+        self.takeover_prompt: dict[str, Any] | None = None  # AC-T05 '직접 입력할까요?': {target} copied when shown
+        self._prompt_release = False  # the click that decided the prompt: its motion/release reach no pane
         self.parser = InputParser()
         self.pending: dict[str, tuple[ClientType, PaneId | None]] = {}
         self._replaying = False
-        self.layout = DEFAULT_LAYOUT  # C-D59 divider positions (ratios); None ratios = the default split
+        self.layout = DEFAULT_LAYOUT  # agent/host height ratio; legacy width is ignored
         self.zoom: PaneId | None = None  # the zoomed pane (always the focus pane) or None
         self.layout_dirty = False  # the app persists the layout (ui-layout.json) when this is set
-        self._drag: tuple[str, int] | None = None  # (axis "v"/"h", grab offset) of a divider drag in progress
+        self._drag_offset: int | None = None  # grabbed row relative to the host border
+        self._mouse_grab: tuple[PaneId, Any] | None = None  # (tracking pane, its session) of the held press (AC-T01)
         self._repeat_until: float | None = None  # bare arrows resize until then (tmux-like repeat)
         self._last_now = 0.0
         self._restarting: dict[PaneId, Any] = {}  # OMP pane -> its generation when the restart was requested (C-D62)
@@ -512,6 +570,10 @@ class ProductModel:
                 view.clipboard = lambda body, pane=pane: self._pane_clipboard(pane, body)
             view.stream = self._new_stream(view)
             self.panes[pane] = view
+        self.shell_tabs = ShellTabs(self)
+
+    def view_for(self, pane: PaneId) -> PaneView:
+        return self.shell_tabs.view if pane is PaneId.HOST_SHELL else self.panes[pane]
 
     @staticmethod
     def _new_stream(view: PaneView) -> Any:
@@ -519,6 +581,9 @@ class ProductModel:
 
     # -- sending ---------------------------------------------------------
     def _send(self, kind: ClientType, payload: bytes = b"", pane: PaneId | None = None, **fields: Any) -> str:
+        if pane is PaneId.HOST_SHELL and self.shell_tabs.extra and kind in (ClientType.INPUT, ClientType.PASTE):
+            self.shell_tabs.input(payload)
+            return ""
         if kind in (ClientType.INPUT, ClientType.PASTE) and pane is not None and self.pane_exited(pane):
             return ""  # nothing typed reaches an exited OMP pane; Enter restarts it instead (C-D62)
         if pane is not None:
@@ -532,6 +597,9 @@ class ProductModel:
         # Replayed history must not re-answer old queries (no duplicate input).
         if self._replaying or not data:
             return
+        if pane is PaneId.HOST_SHELL and self.shell_tabs.extra:
+            # This callback belongs to the original Host screen, never to the selected tab.
+            return
         request_id = self._send(ClientType.INPUT, data, pane)
         if request_id:
             self.pending[request_id] = (ClientType.INPUT, None)  # quiet: refusals are not shown
@@ -542,6 +610,9 @@ class ProductModel:
 
     def apply_snapshot(self, snapshot: dict[str, Any], *, adopt_focus: bool = False) -> None:
         self.state = snapshot
+        self.shell_tabs.sync(snapshot)
+        if not self.too_small() and not self.drag_active:
+            self.shell_tabs.resize(*self.sizes[PaneId.HOST_SHELL])
         self.touch()
         if adopt_focus or not any(k is ClientType.FOCUS for k, _ in self.pending.values()):
             before = self.focus
@@ -555,14 +626,18 @@ class ProductModel:
             self._cancel_ctrl_d()  # a backend-driven focus change drops a held Ctrl-d
         if self._mode is not None and self._mode is not self.focus:
             self.exit_scroll()  # a backend-driven focus change leaves scroll mode, like prefix 1/2/3
-        self._sync_zoom()
+        self._sync_focus()
         self._sync_restarts()
+        self._check_prompt()
 
     def attach_done(self, snapshot: dict[str, Any]) -> None:
         self.apply_snapshot(snapshot, adopt_focus=True)
 
     def on_display(self, frame: ui_v1.Frame) -> None:
         """Synchronous path (attach replay, tests): feed the frame now."""
+        if self.shell_tabs.display(frame):
+            self.touch()
+            return
         pane = self._display_pane(frame)
         if pane is None:
             return
@@ -676,6 +751,9 @@ class ProductModel:
 
     # -- decoupled intake: drain the socket fast, feed pyte in bounded slices ----
     def enqueue_display(self, frame: ui_v1.Frame) -> None:
+        if self.shell_tabs.display(frame):
+            self.touch()
+            return
         pane = self._display_pane(frame)
         if pane is None or not frame.payload:
             return
@@ -806,6 +884,17 @@ class ProductModel:
             return
         if header.get("snapshot"):
             self.apply_snapshot(header["snapshot"])
+        if self.shell_tabs.result(header):
+            return
+        if kind is ClientType.SET_HOST_EXECUTOR:
+            self.host_request = ""
+            control = header.get("host_control")
+            if header.get("ok") and isinstance(control, dict):
+                self.host_info()["host_control"] = control
+                self.notice = "다음 담당 변경 완료"
+            else:
+                self.notice = "담당 변경 거부 · 상태 확인 후 다시 선택"
+            return
         shell = header.get("shell")
         if header.get("ok") and isinstance(shell, dict):
             host = self.state.get("panes", {}).get(PaneId.HOST_SHELL.value)
@@ -833,6 +922,8 @@ class ProductModel:
                     self.notice = "인수 요청됨 — prefix c 로 확인"
             elif kind is ClientType.TAKEOVER_CONFIRM:
                 self.notice = "인수 확인됨: host 입력 owner 변경"
+            elif kind is ClientType.TAKEOVER_CURRENT:
+                self.notice = PROMPT_DONE_NOTICE
             elif kind is ClientType.HANDOFF:
                 self.notice = "host shell을 manager에게 되돌림"
             elif kind in (ClientType.PAUSE, ClientType.RESUME):
@@ -845,7 +936,8 @@ class ProductModel:
         what = {ClientType.PASTE: "붙여넣기", ClientType.INPUT: "입력",
                                          ClientType.RESTART_PANE: "재시작", ClientType.KILL_PANE: "강제 종료",
                                          ClientType.PAUSE: "일시정지", ClientType.RESUME: "재개",
-                                         ClientType.STOP_COMMAND: "명령 중지"}.get(kind, str(kind.value if kind else "요청"))
+                                         ClientType.STOP_COMMAND: "명령 중지",
+                                         ClientType.TAKEOVER_CURRENT: "직접 입력 인수"}.get(kind, str(kind.value if kind else "요청"))
         target = f" [{self._pane_name(pane)}]" if pane else ""
         text = f"{what} 거부{target}: {header.get('reason')}: {header.get('detail') or ''}".rstrip(": ")
         held = self._held_reasons(header)
@@ -854,6 +946,10 @@ class ProductModel:
             if any(r in JOB_HELD_REASONS for r in held):
                 text += f" · {JOB_HELD_HINT}"
         self.notice = text
+        if kind is ClientType.TAKEOVER_CURRENT:
+            # The shell may already have changed hands mid-way: never guess, refresh once (no takeover retry).
+            self._send(ClientType.SNAPSHOT)
+            self.notice = f"{text} · 인수 실패 — Host 상태 재확인 중, 입력 가능 여부를 확인한 뒤 다시 입력하세요"
 
     def _automation_result(self, kind: ClientType, automation: Any) -> None:
         """A pause/resume answer carries the automation state at once; the rest finishes in a later state push."""
@@ -880,19 +976,22 @@ class ProductModel:
 
     def on_closing(self, header: dict[str, Any]) -> None:
         self.closed_reason = str(header.get("reason") or "closed")
+        self.takeover_prompt = None  # nothing is confirmed over a closed connection
         self.notice = f"backend가 연결을 닫음: {self.closed_reason}"
 
     # -- user input ------------------------------------------------------
     def handle_input(self, data: bytes, *, now: float | None = None) -> bool:
         """Parse and act on typed bytes; True when an event was handled (the caller redraws)."""
         self._last_now = self._mono() if now is None else now
-        self.parser.jamo_keys = self._mode is not None or self._confirm_open()  # a lone jamo is its 2-set letter key
+        self.parser.jamo_keys = (self._mode is not None or self._confirm_open()
+                                 or self.takeover_prompt is not None)  # a lone jamo is its 2-set letter key
         return self._handle_events(self.parser.feed(data, now=now))
 
     def flush_input(self, *, now: float | None = None) -> bool:
         """Release held partial input (e.g. a lone Esc); True when an event was handled (the caller redraws)."""
         self._last_now = self._mono() if now is None else now
-        self.parser.jamo_keys = self._mode is not None or self._confirm_open()
+        self.parser.jamo_keys = (self._mode is not None or self._confirm_open()
+                                 or self.takeover_prompt is not None)
         expired = self._repeat_until is not None and self._last_now >= self._repeat_until
         if expired:
             self._repeat_until = None  # the resize-repeat hint leaves the footer
@@ -923,7 +1022,9 @@ class ProductModel:
         # Strip the markers only once the pane's application has turned DECSET 2004 off;
         # a never-observed state keeps the whole frame (fail-safe for the backend paste contract).
         # The sh (dash) fallback host shell never supports it: strip unless 2004h was observed.
-        bracketed = self.panes[pane].bracketed
+        bracketed = self.view_for(pane).bracketed
+        if pane is PaneId.HOST_SHELL and self.shell_tabs.extra:
+            return bracketed is True
         if pane is PaneId.HOST_SHELL and (self.host_info().get("shell") or {}).get("kind") == "sh":
             return bracketed is True
         return bracketed is not False
@@ -931,15 +1032,27 @@ class ProductModel:
     def _handle_events(self, events: list) -> bool:
         handled = self._handle_event_list(events)
         if self.menu_open and self.parser.prefix_active:
-            self.menu_open = False  # the prefix key alone closes the menu (its label says so)
+            self._close_menu()  # the prefix key alone closes the menu (its label says so)
             self.parser.cancel_prefix()  # ... and is spent: the next key is ordinary input again
             handled = True
         return handled
 
     def _handle_event_list(self, events: list) -> bool:
+        menu_chunk = self.menu_open
+        if menu_chunk and any(isinstance(e, (Paste, PasteRejected)) for e in events):
+            self.menu_warning = "메뉴 붙여넣기 차단 Esc"
+            return True
         kill_chunk = self._confirm_open()  # an open confirmation judges the whole chunk (C-D63 review R3)
         chunk_keys = self._confirm_keys()
         single = len(events) == 1
+        panel = self.host_panel
+        if (panel and len(events) == 2 and all(isinstance(e, Mouse) for e in events)
+                and not events[0].release and events[1].release and not self.shell_tabs.mode):
+            events = events[:1]
+            single = True
+        editing_name = self.shell_tabs.mode == "rename"
+        prompt_seen = self.takeover_prompt is not None  # a chunk that met the prompt reaches no pane afterwards
+        prompt_shown = prompt_seen  # only a prompt already drawn before this chunk can be answered by it
         for event in events:
             if self._repeat_until is not None:
                 if self._last_now >= self._repeat_until or self._mode is not None:
@@ -955,7 +1068,15 @@ class ProductModel:
             if self._ctrl_d is not None and not self._continues_ctrl_d(event):
                 self._cancel_ctrl_d()  # any other key, a paste or a command drops the held first Ctrl-d
             if not isinstance(event, Mouse):
+                self.shell_tabs.last_press = None
                 self._clear_selection()  # the next key (or paste, command, page scroll) ends the highlight
+            if prompt_seen or self.takeover_prompt is not None:
+                prompt_seen = True
+                if self.takeover_prompt is not None and prompt_shown:
+                    self._prompt_event(event, single=single)
+                elif isinstance(event, Mouse) and event.release:
+                    self._prompt_release = False  # the click's release was spent here
+                continue  # the rest of the chunk that opened (unseen) or answered the prompt is dropped
             if kill_chunk:
                 if self._confirm_open():
                     self._confirm_event(event, single=single)
@@ -965,8 +1086,25 @@ class ProductModel:
             if self._confirm_open():
                 self._confirm_event(event, single=True)
                 continue
-            if self.menu_open:
-                self._menu_event(event)
+            if self.shell_tabs.focus_new:
+                if single and isinstance(event, Passthrough) and event.data == b"\x1b":
+                    self.shell_tabs.cancel()
+                    self.notice = "새 탭 자동 선택 취소"
+                continue
+            if panel or self.host_panel:
+                if not single or self.parser.prefix_active:
+                    self.shell_tabs.shown = False
+                if editing_name:
+                    if self.shell_tabs.mode == "rename":
+                        self.shell_tabs.event(event)
+                    continue
+                if panel and single and not self.parser.prefix_active:
+                    self._panel_event(event)
+                continue
+            if menu_chunk or self.menu_open:
+                if self.menu_open:
+                    menu_chunk = True
+                    self._menu_event(event)
                 continue
             if isinstance(event, Command):
                 self.help_open = False
@@ -990,6 +1128,8 @@ class ProductModel:
                 self.notice = self._exited_keys_notice(self.focus)
             elif isinstance(event, Paste):
                 self.help_open = False  # the paste is delivered, not swallowed by the overlay
+                if self._host_gate(event):
+                    continue
                 data = event.data
                 if not self._bracketed_paste(self.focus):
                     data = data[len(PASTE_START):-len(PASTE_END)]  # app did not enable DECSET 2004
@@ -1000,8 +1140,124 @@ class ProductModel:
             elif isinstance(event, Passthrough) and self._mode is not None:
                 self._scroll_input(event.data)  # scroll mode: keys drive the view, never the pane
             elif isinstance(event, Passthrough):
+                if self._host_gate(event):
+                    continue
                 self._send_input(event.data)
         return bool(events)
+
+    # -- host input hold and the direct-input prompt (AC-T04/T05) -------------------------------------------------
+    def _prompt_offered(self) -> bool:
+        """The backend offers ``takeover_current`` for exactly this managed run (and nothing else holds the host)."""
+        info = self.host_info()
+        shell = info.get("shell") or {}
+        return (self.input_owner() == "manager" and not info.get("automation_hold")
+                and not shell.get("takeover_requested") and self.takeover_target() is not None)
+
+    def _host_gate(self, event: Any) -> bool:
+        """True when a typed key/paste for the host is held here: the prompt opens or the hold reason is shown.
+
+        The triggering input is never stored or replayed. A lone Ctrl-C keeps its existing path."""
+        if self.focus is not PaneId.HOST_SHELL or self.pane_exited(PaneId.HOST_SHELL):
+            return False
+        if isinstance(event, Passthrough) and event.data == b"\x03":
+            return False
+        block = self.host_input_block()
+        if block is None:
+            return False
+        self._cancel_ctrl_d()
+        if self._pending_kind(ClientType.TAKEOVER_CURRENT):
+            self.notice = PROMPT_PENDING_NOTICE
+        elif not self.shell_tabs.extra and self._prompt_offered():
+            self.takeover_prompt = {"target": self.takeover_target()}
+            self.notice = ""
+        else:
+            self.notice = f"Host 입력 보류: {block[0]} · {block[1]} (입력은 전송되지 않음)"
+        return True
+
+    def _prompt_invalid(self, shown: dict[str, Any]) -> str:
+        if self.closed_reason:
+            return "연결 종료"
+        if self.focus is not PaneId.HOST_SHELL:
+            return "포커스 이동"
+        if self.pane_exited(PaneId.HOST_SHELL) or PaneId.HOST_SHELL in self._restarting:
+            return "Host 종료·재시작"
+        if not self._prompt_offered() or self.takeover_target() != shown.get("target"):
+            return "실행 대상 변경"
+        return ""
+
+    def _check_prompt(self) -> None:
+        """Close the prompt as soon as what it asks about is no longer current."""
+        if self.takeover_prompt is None:
+            return
+        reason = self._prompt_invalid(self.takeover_prompt)
+        if reason:
+            self.takeover_prompt = None
+            self._prompt_release = True  # a click in flight over the closed prompt reaches no pane
+            self.notice = f"직접 입력 확인 닫힘: {reason} — 입력은 전송되지 않음"
+
+    def _decide_prompt(self, yes: bool) -> None:
+        shown, self.takeover_prompt = self.takeover_prompt, None
+        if shown is None:
+            return
+        if not yes:
+            self.notice = PROMPT_CANCELLED_NOTICE
+            return
+        reason = self._prompt_invalid(shown)
+        if reason:
+            self.notice = f"인수하지 않음: {reason} — 입력은 전송되지 않음"
+        elif self._pending_kind(ClientType.TAKEOVER_CURRENT):
+            self.notice = PROMPT_PENDING_NOTICE
+        else:
+            self._send(ClientType.TAKEOVER_CURRENT, target=dict(shown["target"]))  # the run shown, never a newer one
+            self.notice = PROMPT_SENT_NOTICE
+
+    def _prompt_event(self, event: Any, *, single: bool) -> None:
+        """While the prompt is open nothing reaches a pane: y/click 예, n/Esc/click 아니요; a prefix command cancels."""
+        if isinstance(event, Mouse):
+            if not (event.button & (3 | 32 | 64) or event.release):
+                hit = self._prompt_hit(event.x, event.y)
+                if hit is not None:
+                    self._prompt_release = True
+                    self._decide_prompt(hit)
+            return
+        if isinstance(event, Command):
+            self.takeover_prompt = None
+            self.notice = PROMPT_CANCELLED_NOTICE
+            self.help_open = False
+            self._command(event.key)
+            return
+        if isinstance(event, Passthrough):
+            data = event.data
+            if data == b"\x1b" or (single and data in (b"n", b"N")):
+                self._decide_prompt(False)
+                return
+            if single and data in (b"y", b"Y"):
+                self._decide_prompt(True)
+                return
+        self.notice = PROMPT_FOOTER
+
+    def takeover_box(self) -> tuple[int, int, int, int]:
+        """(top, left, height, width) of the prompt, centred; fits the 30x11 minimum."""
+        width = min(self.cols - 2, 32)
+        height = len(PROMPT_LINES) + 3
+        return max(0, (self.rows - height) // 2), max(0, (self.cols - width) // 2), height, width
+
+    def takeover_buttons(self) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+        """0-based (row, first column, end column) of the 예 and 아니요 buttons."""
+        top, left, height, width = self.takeover_box()
+        row = top + height - 2
+        start = left + max(0, (width - PROMPT_BUTTONS_COLS) // 2)
+        yes_end = start + wcswidth(PROMPT_YES)
+        no_start = yes_end + 2
+        return (row, start, yes_end), (row, no_start, no_start + wcswidth(PROMPT_NO))
+
+    def _prompt_hit(self, x: int, y: int) -> bool | None:
+        if self.too_small():
+            return None
+        for answer, (row, start, end) in zip((True, False), self.takeover_buttons()):
+            if y - 1 == row and start <= x - 1 < end:
+                return answer
+        return None
 
     def _continues_ctrl_d(self, event: Any) -> bool:
         """Events that leave a held Ctrl-d alone: mouse reports and keys that are about to reach the focus pane."""
@@ -1087,66 +1343,132 @@ class ProductModel:
             data = data[3:]
         return data
 
+    def _close_menu(self):
+        self.menu_open = False
+        self.menu_help = self.menu_query = None
+        self.menu_warning = ""
+        self.menu_draw_failed = False
+        self.menu_decoder.reset()
+
     def _menu_event(self, event: Any) -> None:
         """While the menu is open no event reaches a pane; prefix (plus its key) cancels, Esc cancels."""
         if isinstance(event, Command):
-            self.menu_open = False  # prefix cancels; the key after it is not run
+            self._close_menu()  # prefix cancels; the key after it is not run
         elif isinstance(event, Passthrough):
             self._menu_input(event.data)
         elif isinstance(event, (Paste, PasteRejected)):
-            self.notice = "명령 메뉴 열림: 붙여넣기는 pane으로 전달되지 않음 (Esc로 닫기)"
+            self.menu_warning = "메뉴 붙여넣기 차단 Esc"
+
+    def palette_geometry(self):
+        width, height = min(86, self.cols - 4), min(23, self.rows - 2)
+        compact = width < 60
+        return width, height, compact, max(1, height - (7 if compact else 8))
+
+    def palette_items(self):
+        query = (self.menu_query or "").casefold()
+        return [(i, (key, PALETTE_LABELS.get(i, label), letter, alias))
+                for i, (key, label, letter, alias) in enumerate(PALETTE)
+                if query in " ".join((label, PALETTE_LABELS.get(i, label), letter, alias)).casefold()]
 
     def _menu_input(self, data: bytes) -> None:
+        if self.menu_draw_failed:
+            if data == b"\x1b":
+                self._close_menu()
+            return
+        if self.menu_help is not None:
+            page = self.menu_help
+            if re.fullmatch(rb"[hjkl]+", data):
+                for key in data:
+                    step = 1 if key in b"jl" else -1
+                    page.page = max(0, min(page.last, page.page + step))
+                return
+            if data in (b"\x1b[B", b"\x1b[6~", b"\x1bOB"):
+                page.page = min(page.page + 1, page.last)
+            elif data in (b"\x1b[A", b"\x1b[5~", b"\x1bOA"):
+                page.page = max(0, page.page - 1)
+            elif data in (b"\x1b", b"\r", b"q"):
+                self.menu_help = None
+            return
+        if self.menu_query is None and re.fullmatch(rb"[hjkl]+", data):
+            size = self.palette_geometry()[-1]
+            count = len(PALETTE)
+            for key in data:
+                if key in b"jk":
+                    self.menu_index = (self.menu_index + (1 if key == ord("j") else -1)) % count
+                elif key == ord("h"):
+                    self.menu_index = max(0, self.menu_index - size)
+                else:
+                    self.menu_index = min(count - 1, self.menu_index + size)
+            return
+        navigation = re.fullmatch(rb"(?:\x1b(?:\[|O)[AB])+(?:[\r\n])?", data)
+        if self.menu_query is None and len(data) > 1 and not navigation and not data.startswith(b"/"):
+            return
         i = 0
-        while i < len(data) and self.menu_open:
+        while i < len(data) and self.menu_open and self.menu_help is None:
             byte = data[i]
             if byte == 0x1B:
                 rest = data[i:]
                 length = _sequence_length(rest) if len(rest) > 1 else 0
                 if length == 0:
-                    self.menu_open = False  # a lone Esc closes the menu
+                    self._close_menu()  # a lone Esc closes the menu
                     return
                 seq = rest[:length]
                 if seq in (b"\x1b[A", b"\x1bOA"):
-                    self.menu_index = (self.menu_index - 1) % len(MENU_ITEMS)
+                    self.menu_index = (self.menu_index - 1) % max(1, len(self.palette_items()))
                 elif seq in (b"\x1b[B", b"\x1bOB"):
-                    self.menu_index = (self.menu_index + 1) % len(MENU_ITEMS)
+                    self.menu_index = (self.menu_index + 1) % max(1, len(self.palette_items()))
                 i += length
                 continue
             i += 1
             if byte in (0x0D, 0x0A):
-                self._menu_run(self.menu_index)
+                items = self.palette_items()
+                if items and (len(data) == 1 or navigation):
+                    self._menu_run(items[self.menu_index][0])
+            elif self.menu_query is not None:
+                if byte in (8, 127):
+                    self.menu_decoder.reset()
+                    self.menu_query = self.menu_query[:-1]
+                elif byte >= 32 and len(self.menu_query) < 64:
+                    self.menu_query += self.menu_decoder.decode(bytes([byte]))
+                self.menu_index = 0
+            elif byte == ord("/"):
+                self.menu_query = ""
+                self.menu_index = 0
             elif byte == PREFIX:
-                self.menu_open = False
+                self._close_menu()
+            elif self.host_control() and byte in (ord("i"), 0x09):
+                self._close_menu()
+                self._command("i")
             elif byte == 0x0B:  # Ctrl-k: the kill row below the numbered list (IME-neutral, like the other Ctrl keys)
-                self.menu_open = False
-                self._command("k")
+                self._close_menu()
+                self._command("K")
             elif byte == 0x10:  # Ctrl-p: the pause/resume row below it
-                self.menu_open = False
+                self._close_menu()
                 self._command("p")
             elif byte == 0x18:  # Ctrl-x: the command stop row below it
-                self.menu_open = False
+                self._close_menu()
                 self._command("x")
             elif 0x30 <= byte <= 0x39 and chr(byte) in MENU_DIGITS:
                 self._menu_run(MENU_DIGITS.index(chr(byte)))
-            # anything else (letters, Hangul, Tab, Backspace, ...) is swallowed: the menu is arrows/Enter/digits/Esc
+            # Unbound keys stay in the palette.
 
     def _menu_run(self, index: int) -> None:
-        self.menu_open = False
-        self._command(MENU_ITEMS[index][0])
+        if index == 8:
+            self.menu_help = HostPanel()
+            return
+        self._close_menu()
+        self._command(PALETTE[index][0])
 
     def menu_lines(self) -> list[str]:
         lines = ["명령 메뉴 (Ctrl-] Space)   ↑/↓ + Enter 또는 숫자 · Esc / Ctrl-] 취소", ""]
-        for index, (_, label, letter, ctrl) in enumerate(MENU_ITEMS):
+        if self.host_control():
+            lines[1] = "  i/Tab Host 상세·담당"
+        for index, (original, (_, label, letter, ctrl)) in enumerate(self.palette_items()):
             keys = f"Ctrl-] {letter}" + (f" / Ctrl-] {ctrl}" if ctrl else "")
-            lines.append(f"{'>' if index == self.menu_index else ' '} {MENU_DIGITS[index]}  {label}   [{keys}]")
-        label, letter, ctrl = KILL_MENU_ROW
-        lines.append(f"  Ctrl-k  {label}   [Ctrl-] {letter} / Ctrl-] {ctrl}]")
-        label, letter, ctrl = PAUSE_MENU_ROW
-        lines.append(f"  Ctrl-p  {label}   [Ctrl-] {letter} / Ctrl-] {ctrl}]")
-        label, letter, ctrl = STOP_MENU_ROW
-        lines.append(f"  Ctrl-x  {label}   [Ctrl-] {letter} / Ctrl-] {ctrl}]")
-        lines += ["", "focus: Ctrl-] 1/2/3 · Tab   경계 조절: Ctrl-] ←↑↓→   literal prefix: Ctrl-] Ctrl-]",
+            label = PALETTE[original][1]
+            shortcut = MENU_DIGITS[original] if original < 10 else ctrl or letter
+            lines.append(f"{'>' if index == self.menu_index else ' '} {shortcut}  {label}   [{keys}]")
+        lines += ["", "focus: Ctrl-] 1/2/3 · Tab   탭 전환: Ctrl-] ←/→ · 높이: Ctrl-] ↑/↓   literal prefix: Ctrl-] Ctrl-]",
                   "한글 입력 상태에서는 글자 키 대신 Ctrl 조합이나 이 메뉴를 쓰세요"]
         return lines
 
@@ -1165,7 +1487,7 @@ class ProductModel:
         return any(pending_kind is kind for pending_kind, _ in self.pending.values())
 
     def _open_kill_confirm(self) -> None:
-        """prefix k: ask before killing the host terminal; nothing reaches any pane meanwhile."""
+        """prefix K: ask before killing the host terminal; nothing reaches any pane meanwhile."""
         if self._pending_kind(ClientType.KILL_PANE):
             self.notice = KILLING_NOTICE
             return
@@ -1199,6 +1521,8 @@ class ProductModel:
         if not keys:
             return False
         if isinstance(event, Command):
+            if keys == KILL_KEYS and event.key == "k":
+                return False
             return CTRL_ALIASES.get(event.key, event.key) in keys
         raw = tuple(k.encode() for k in keys) + tuple(c.encode() for c, k in CTRL_ALIASES.items() if k == keys[0])
         return isinstance(event, Passthrough) and event.data[:1] in raw
@@ -1214,7 +1538,7 @@ class ProductModel:
 
         ``single`` is False when the input chunk held more than that one event, and a Passthrough must be exactly one
         confirm key: 'kk' / 'kill' / 'k'+Enter (auto-repeat, typing, an unbracketed paste) cancel (C-D63 review R3).
-        A lone prefix leaves it open (so ``Ctrl-] k`` pressed twice confirms); the key after it decides."""
+        A lone prefix leaves it open (so ``Ctrl-] K`` pressed twice confirms); the key after it decides."""
         keys = self._confirm_keys()
         starts = self._confirm_starts(event, keys)
         if isinstance(event, Passthrough):
@@ -1335,10 +1659,17 @@ class ProductModel:
 
     def _command(self, key: str) -> None:
         key = CTRL_ALIASES.get(key, key)
+        if self.shell_tabs.block_command(key):
+            return
         if any(ord(ch) >= 128 for ch in key):
             self.notice = HANGUL_HINT  # IME text right after the prefix: never guessed, never forwarded
-        elif key == " ":
-            self.menu_open, self.menu_index, self.notice = True, 0, ""
+        elif key in ("i", "I") and not self.too_small():
+            self.host_panel = HostPanel()
+        elif key in (" ", "?"):
+            self.menu_help = None
+            self.menu_query = None
+            self.menu_decoder.reset()
+            self.menu_open, self.menu_index, self.menu_warning = True, 0, ""
         elif key in _ARROWS:
             self._resize_arrow(_ARROWS[key])
             self._repeat_until = self._last_now + RESIZE_REPEAT_SECONDS
@@ -1348,8 +1679,15 @@ class ProductModel:
             self.reset_layout()
         elif key in ("1", "2", "3"):
             self.set_focus(PANES[int(key) - 1])
-        elif key == "\t":
-            self.set_focus(PANES[(PANES.index(self.focus) + 1) % len(PANES)])
+        elif key in ("h", "l", "\t"):
+            if self.focus is PaneId.HOST_SHELL and not self.shell_tabs.tabs and key == "\t":
+                self.set_focus(PaneId.MANAGER_OMP)
+            elif self.focus is PaneId.HOST_SHELL:
+                self.shell_tabs.cycle(-1 if key == "h" else 1)
+            else:
+                self.set_focus(PaneId.WORKER_OMP if self.focus is PaneId.MANAGER_OMP else PaneId.MANAGER_OMP)
+        elif key in ("j", "k"):
+            self.set_focus(PaneId.HOST_SHELL if key == "j" else self.active_agent)
         elif key in "qQ" and len(key) == 1:
             self.quit = True
         elif key in ("d", "D", "\x04"):
@@ -1358,7 +1696,7 @@ class ProductModel:
             self._send(ClientType.TAKEOVER_REQUEST)
         elif key in "cC" and len(key) == 1:
             self._send(ClientType.TAKEOVER_CONFIRM)
-        elif key in "hH" and len(key) == 1:
+        elif key == "H":
             self._send(ClientType.HANDOFF)
         elif key in "rR" and len(key) == 1:
             self.redraw(self.focus)
@@ -1372,7 +1710,7 @@ class ProductModel:
             self.mouse_capture = not self.mouse_capture
             self.notice = ("마우스 캡처 켜짐: 휠 스크롤 · 클릭 focus · 드래그: 복사 (터미널 자체 선택은 Shift+드래그)" if self.mouse_capture
                            else "마우스 캡처 꺼짐: 터미널 텍스트 선택 가능 (prefix m 으로 다시 켬)")
-        elif key == "?":
+        elif key in ("F1", "\x1bOP", "\x1b[11~"):
             self.help_open = True
         elif key in KILL_KEYS:
             self._open_kill_confirm()
@@ -1381,7 +1719,7 @@ class ProductModel:
         elif key in STOP_KEYS:
             self._open_stop_confirm()
         else:
-            self.notice = f"알 수 없는 prefix 명령 {key!r} (Ctrl-] Space 메뉴 · Ctrl-] ? 도움말)"
+            self.notice = f"알 수 없는 prefix 명령 {key!r} (Ctrl-] Space 메뉴 · Ctrl-] ? 메뉴)"
 
     def set_focus(self, pane: PaneId) -> None:
         self.exit_scroll()  # leaves scroll mode; panes scrolled directly keep their position
@@ -1390,55 +1728,150 @@ class ProductModel:
         self.focus = pane
         self._send(ClientType.FOCUS, pane=pane)
         self.notice = ""
-        self._sync_zoom()
+        self._sync_focus()
+        self._check_prompt()
 
-    # -- mouse (SGR reports from the outer terminal) ---------------------------------------------------
+    # -- shared drawing and mouse geometry ------------------------------------------------------------
+    def visible_boxes(self) -> dict[PaneId, tuple[int, int, int, int]]:
+        return pane_boxes(self.rows, self.cols, self.layout, self.zoom, self.active_agent)
+
+    def _editor_label(self, role: str) -> str:
+        bridge = self.state.get("bridge")
+        peer = bridge.get(role) if isinstance(bridge, dict) else None
+        if isinstance(peer, dict) and peer.get("connected") is True:
+            if peer.get("editor_state") == "empty":
+                return "초안 없음"
+            if peer.get("editor_state") == "draft":
+                return "작성 중"
+        return "입력 미확인"
+
+    def agent_tabs(self) -> list[tuple[PaneId, int, int, str]]:
+        """Pane, left column, cell width and label for the shared agent-tab border."""
+        if self.zoom is PaneId.HOST_SHELL:
+            return []
+        agents = (PaneId.MANAGER_OMP, PaneId.WORKER_OMP)
+        labels = {pane: f" {self._pane_name(pane)} " for pane in agents}
+        inactive = agents[1] if self.active_agent is agents[0] else agents[0]
+        available = max(1, self.cols - 5 - wcswidth(labels[inactive]))
+        title = self.pane_title(self.active_agent)
+        role = "manager" if self.active_agent is PaneId.MANAGER_OMP else "worker"
+        extended = f"{title}· {self._editor_label(role)} "
+        if wcswidth(extended) <= available:
+            title = extended
+        active_width = min(max(wcswidth(labels[self.active_agent]), wcswidth(title)), available)
+        left = 2
+        tabs = []
+        for pane in agents:
+            width = active_width if pane is self.active_agent else wcswidth(labels[pane])
+            label = title if pane is self.active_agent else labels[pane]
+            tabs.append((pane, left, width, label))
+            left += width + 1
+        return tabs
+
     def _pane_at(self, x: int, y: int) -> tuple[PaneId, int, int] | None:
         """(pane, column, row) with 1-based pane-local coordinates for a 1-based terminal cell; None off the panes."""
         if self.too_small():
             return None
         col, row = x - 1, y - 1
-        for pane, (top, left, height, width) in pane_boxes(self.rows, self.cols, self.layout, self.zoom).items():
+        for pane, (top, left, height, width) in self.visible_boxes().items():
             if top < row < top + height - 1 and left < col < left + width - 1:
                 return pane, col - left, row - top
         return None  # border, header or footer
 
     def _mouse(self, event: Mouse) -> None:
+        previous = self.shell_tabs.last_press
+        if not event.release:
+            self.shell_tabs.last_press = None
         if not self.mouse_capture:
             return  # late report after the user turned capture off
+        if self._prompt_release:
+            if event.release or event.button & 32:
+                self._prompt_release = not event.release
+                return  # the motion/release of the click that answered the prompt
+            self._prompt_release = False
         if self._selection_mouse(event):
             return  # motion / release of a drag-to-copy selection (also over borders and other panes)
+        if self._grab_mouse(event):
+            return  # motion / release of a press an app received: never leaks to another pane (AC-T01)
         if not event.button & (32 | 64) and not event.release:
             self._clear_selection()  # any press ends a kept highlight
+        if event.y == HEADER_ROWS + 1 and not self.too_small() and not self.drag_active:
+            for pane, left, width, _ in self.agent_tabs():
+                if left <= event.x - 1 < left + width:
+                    if event.button == 0 and not event.release and pane is not self.focus:
+                        self.set_focus(pane)
+                    return
+        if not self.drag_active and not self.too_small():
+            host = self.visible_boxes().get(PaneId.HOST_SHELL)
+            if (host and event.y - 1 == host[0] and event.button == 0 and not event.release
+                    and self.shell_tabs.click(event.x - 1 - host[1], host[3], previous)):
+                return
+            for role, y, x, label in self.host_buttons():
+                if event.y - 1 == y and x <= event.x - 1 < x + len(label):
+                    if event.button == 0 and not event.release:
+                        self._prompt_release = True
+                        self.shell_tabs.executor(role)
+                    return
         if self._divider_mouse(event):
             return  # divider press/drag/release: never delivered to a pane, never a focus change
         hit = self._pane_at(event.x, event.y)
         if hit is None:
             return
         pane, column, row = hit
-        view, button = self.panes[pane], event.button
+        view, button = self.view_for(pane), event.button
+        # Host keys are held (agent run, no owner): a click only focuses; no report or wheel key reaches the shell.
+        passive = pane is PaneId.HOST_SHELL and self.host_input_block() is not None
         if button & 64:  # wheel: 64 = up (older output), 65 = down; 66/67 = horizontal (ignored)
             if button & 3 > 1 or event.release:
                 return
             direction = 1 if button & 3 == 0 else -1
             if pane in self._views:
                 self.scroll_by(direction * WHEEL_LINES, pane)  # a scrolled-back view keeps the wheel until live
-            elif view.mouse_tracking:
+            elif view.mouse_tracking and not passive:
                 self._forward_mouse(pane, event, column, row)
-            elif view.alt_screen:  # xterm alternate-scroll: no history to scroll, the wheel becomes arrow keys
+            elif view.alt_screen and not passive:  # xterm alternate-scroll: the wheel becomes arrow keys
                 arrow = (b"\x1bOA" if direction > 0 else b"\x1bOB") if 1 in view.modes else (
                     b"\x1b[A" if direction > 0 else b"\x1b[B")
                 self._send(ClientType.INPUT, arrow * WHEEL_LINES, pane)
             else:
                 self.scroll_by(direction * WHEEL_LINES, pane)
-        elif view.mouse_tracking:
+        elif view.mouse_tracking and not passive:
             if button & 32 and not self._wants_motion(view, button):
                 return  # the outer terminal reports motion (1002); this app did not ask for it
+            if button & 3 == 0 and not button & 32 and not event.release and pane is not self.focus:
+                self.set_focus(pane)  # AC-T01: a left click focuses first, then the app gets its press
+            if not button & 32 and not event.release:
+                self._mouse_grab = (pane, view.received_identity)  # motion and the release follow this press only
             self._forward_mouse(pane, event, column, row)
         elif button & 3 == 0 and not button & 32 and not event.release:
             if pane is not self.focus:
                 self.set_focus(pane)  # left click focuses (same as prefix 1/2/3)
             self._begin_selection(pane, column - 1, row - 1)  # ... and may start a drag-to-copy selection
+
+    def _grab_mouse(self, event: Mouse) -> bool:
+        """Deliver motion/release of a forwarded press to the pressed pane, clamped to its inner area."""
+        grab = self._mouse_grab
+        if grab is None or event.button & 64:
+            return False
+        if not event.release and not event.button & 32:
+            self._mouse_grab = None  # a fresh press: handled normally
+            return False
+        if event.release:
+            self._mouse_grab = None
+        pane, identity = grab
+        box = self.visible_boxes().get(pane)
+        view = self.view_for(pane)
+        if (box is None or not view.mouse_tracking or view.received_identity != identity
+                or (pane is PaneId.HOST_SHELL and self.host_input_block() is not None)):
+            self._mouse_grab = None if event.release else (pane, _GRAB_DROPPED)  # swallow until the release
+            return True  # pane hidden, tracking off, session replaced or input held: drop, never re-route
+        if event.button & 32 and not self._wants_motion(view, event.button):
+            return True
+        top, left, height, width = box
+        column = min(max(event.x - 1 - left, 1), max(1, width - 2))
+        row = min(max(event.y - 1 - top, 1), max(1, height - 2))
+        self._forward_mouse(pane, event, column, row)
+        return True
 
     @staticmethod
     def _wants_motion(view: PaneView, button: int) -> bool:
@@ -1453,7 +1886,7 @@ class ProductModel:
 
     def _forward_mouse(self, pane: PaneId, event: Mouse, column: int, row: int) -> None:
         """Re-encode the report in pane-local coordinates the way the pane's application asked for it."""
-        if 1006 in self.panes[pane].modes:
+        if 1006 in self.view_for(pane).modes:
             data = f"\x1b[<{event.button};{column};{row}{'m' if event.release else 'M'}".encode()
         elif column > 223 or row > 223:
             return  # the legacy X10 encoding cannot express it
@@ -1470,7 +1903,7 @@ class ProductModel:
     def _selection(self) -> _Selection | None:
         sel = self._sel
         if sel is not None and (self._history(sel.pane) is not sel.queue
-                                or self.panes[sel.pane].screen.resets != sel.resets):
+                                or self.view_for(sel.pane).screen.resets != sel.resets):
             self._sel = sel = None  # alternate-screen swap / reset (RIS): the content the selection pointed at is gone
         if sel is not None:
             sel = self._clamp_to_history(sel)
@@ -1500,7 +1933,7 @@ class ProductModel:
     def _begin_selection(self, pane: PaneId, column: int, row: int) -> None:
         cell = (self._view_top(pane) + row, column)
         self._sel = _Selection(pane, self._history(pane), cell, cell, column=column,
-                               resets=self.panes[pane].screen.resets)
+                               resets=self.view_for(pane).screen.resets)
 
     def _selection_mouse(self, event: Mouse) -> bool:
         """Motion and release of a drag in progress. True when the event was consumed."""
@@ -1509,7 +1942,7 @@ class ProductModel:
             return False
         if not event.release and not button & 32:
             return False  # another press: a fresh click (the old drag is dropped by the caller)
-        if sel.pane not in pane_boxes(self.rows, self.cols, self.layout, self.zoom):
+        if sel.pane not in self.visible_boxes():
             self._sel = None
             return True
         self._follow(sel, event, scroll=not event.release)
@@ -1520,7 +1953,7 @@ class ProductModel:
 
     def _follow(self, sel: _Selection, event: Mouse, *, scroll: bool) -> None:
         """Move the selection's end to the pointer, clamped to the pane's inner area; scroll past its edges."""
-        top, left, height, width = pane_boxes(self.rows, self.cols, self.layout, self.zoom)[sel.pane]
+        top, left, height, width = self.visible_boxes()[sel.pane]
         rows, cols = max(1, height - 2), max(1, width - 2)
         row = (event.y - 1) - top - 1
         sel.column = min(max((event.x - 1) - left - 1, 0), cols - 1)
@@ -1541,7 +1974,7 @@ class ProductModel:
         sel = self._selection()
         if sel is None or not sel.dragging or not sel.edge or self._mono() < sel.next_scroll:
             return False
-        boxes = pane_boxes(self.rows, self.cols, self.layout, self.zoom)
+        boxes = self.visible_boxes()
         if sel.pane not in boxes:
             return False
         rows = max(1, boxes[sel.pane][2] - 2)
@@ -1606,7 +2039,7 @@ class ProductModel:
         queue = self._history(pane)
         history, pushed = list(queue), queue.pushed
         base = pushed - len(history)
-        screen = self.panes[pane].screen
+        screen = self.view_for(pane).screen
         (first, first_col), (last, last_col) = sel.span()
         rows = []
         for line_no in range(first, last + 1):
@@ -1628,7 +2061,7 @@ class ProductModel:
         if sel is None or sel.pane is not pane or not sel.moved:
             return {}
         (first, first_col), (last, last_col) = sel.span()
-        top, columns = self._view_top(pane), self.panes[pane].screen.columns
+        top, columns = self._view_top(pane), self.view_for(pane).screen.columns
         spans = {}
         for y in range(rows):
             line_no = top + y
@@ -1638,7 +2071,7 @@ class ProductModel:
 
     # -- scrolling (view only: never mutates the live pyte screen or cursor) -------------------------------
     def _history(self, pane: PaneId) -> _CountingDeque:
-        return self.panes[pane].screen.history.top
+        return self.view_for(pane).screen.history.top
 
     @property
     def scroll_pane(self) -> PaneId | None:
@@ -1761,7 +2194,7 @@ class ProductModel:
         Live: the screen buffer. While ``pane`` is scrolled: a window over history + the live screen,
         built from copies of references (the screen itself is only read).
         """
-        screen = self.panes[pane].screen
+        screen = self.view_for(pane).screen
         offset = self.scroll_offset(pane) if pane in self._views else 0
         if not offset:
             return [screen.buffer.get(y, {}) for y in range(min(rows, screen.lines))]
@@ -1780,6 +2213,10 @@ class ProductModel:
         return self.rows < MIN_ROWS or self.cols < MIN_COLS
 
     def resize(self, rows: int, cols: int, *, force: bool = False) -> None:
+        if self.host_panel and (rows, cols) != (self.rows, self.cols):
+            self.host_panel.painted_tabs = None
+            self.host_panel.page = 0
+            self.shell_tabs.shown = False
         self.rows, self.cols = rows, cols
         self.pause_confirm = None  # ... and the automation pause/resume one (CW-18 U5)
         self.kill_confirm_open = False  # a resize cancels the host-shell kill confirmation (C-D63): like any non-confirm input
@@ -1820,19 +2257,20 @@ class ProductModel:
         if not self._unsent or self.too_small():
             return
         now = self._mono()
-        if not final and self._drag is not None and now - self._last_resize_sent < DRAG_RESIZE_DEBOUNCE:
+        if not final and self._drag_offset is not None and now - self._last_resize_sent < DRAG_RESIZE_DEBOUNCE:
             return
         for pane in PANES:
             if pane in self._unsent:
                 r, c = self.sizes[pane]
                 self._send(ClientType.RESIZE, pane=pane, rows=r, cols=c)
+        self.shell_tabs.resize(*self.sizes[PaneId.HOST_SHELL])
         self._unsent.clear()
         self._last_resize_sent = now
 
     # -- adjustable splits (C-D59) ---------------------------------------------------------------------
     @property
     def drag_active(self) -> bool:
-        return self._drag is not None
+        return self._drag_offset is not None
 
     @property
     def resize_repeat_active(self) -> bool:
@@ -1848,43 +2286,35 @@ class ProductModel:
         self.layout_dirty = False
         return self.layout, self.zoom is not None
 
-    def _divider_state(self) -> tuple[int, int, int, int]:
-        """(body top row, top-row box height, body height, manager box width) of the un-zoomed layout."""
+    def _divider_state(self) -> tuple[int, int]:
         body = max(2, self.rows - HEADER_ROWS - FOOTER_ROWS)
-        return HEADER_ROWS, top_height(body, self.layout.row_ratio), body, left_width(self.cols, self.layout.col_ratio)
+        return top_height(body, self.layout.row_ratio), body
 
-    def _set_split(self, axis: str, size: int, *, defer: bool = False) -> bool:
-        """Move a divider to ``size`` (manager box width / top-row box height), clamped. True when it moved."""
-        _, top_h, body, left_w = self._divider_state()
-        if axis == "v":
-            size = clamp_width(self.cols, size)
-            if size == left_w:
-                return False
-            layout = Layout(size / self.cols, self.layout.row_ratio)
-        else:
-            size = clamp_height(body, size)
-            if size == top_h:
-                return False
-            layout = Layout(self.layout.col_ratio, size / body)
-        self.layout, self.layout_dirty = layout, True
+    def _set_split(self, size: int, *, defer: bool = False) -> bool:
+        """Move the agent/host divider to a clamped top-row height."""
+        top_h, body = self._divider_state()
+        size = clamp_height(body, size)
+        if size == top_h:
+            return False
+        self.layout = Layout(self.layout.col_ratio, size / body)
+        self.layout_dirty = True
         self._relayout(defer=defer)
-        _, top_h, body, left_w = self._divider_state()
-        self.notice = (f"분할: manager {left_w * 100 // max(1, self.cols)}% | worker "
-                       f"{100 - left_w * 100 // max(1, self.cols)}% · 위 {top_h * 100 // body}% / host "
-                       f"{100 - top_h * 100 // body}%")
+        self.notice = f"분할: 위 {size * 100 // body}% / host {100 - size * 100 // body}%"
         return True
 
     def _resize_arrow(self, arrow: str) -> None:
         if self.too_small():
             return
+        if arrow in ("left", "right") and self.zoom is not PaneId.HOST_SHELL:
+            pane = PaneId.MANAGER_OMP if arrow == "left" else PaneId.WORKER_OMP
+            if pane is not self.focus:
+                self.set_focus(pane)
+            return
         if self.zoom is not None:
             self.notice = "확대 중: prefix z 로 복원한 뒤 경계를 조절하세요"
             return
-        _, top_h, _, left_w = self._divider_state()
-        if arrow in ("left", "right"):
-            moved = self._set_split("v", left_w + (RESIZE_STEP_COLS if arrow == "right" else -RESIZE_STEP_COLS))
-        else:
-            moved = self._set_split("h", top_h + (RESIZE_STEP_ROWS if arrow == "down" else -RESIZE_STEP_ROWS))
+        top_h, _ = self._divider_state()
+        moved = self._set_split(top_h + (RESIZE_STEP_ROWS if arrow == "down" else -RESIZE_STEP_ROWS))
         if not moved:
             self.notice = "더 이상 조절할 수 없음: pane 최소 크기"
 
@@ -1901,40 +2331,37 @@ class ProductModel:
         self._relayout()
         self.notice = "배치 초기화"
 
-    def _sync_zoom(self) -> None:
-        """The zoomed pane follows the focus, so a hidden pane is never the focused one."""
+    def _sync_focus(self) -> None:
+        """Follow agent focus and keep the last selected tab while the host has focus."""
+        if self.focus in (PaneId.MANAGER_OMP, PaneId.WORKER_OMP):
+            self.active_agent = self.focus
         if self.zoom is not None and self.zoom is not self.focus:
             self.zoom = self.focus
             self.layout_dirty = True
             self._relayout()
 
-    def _divider_hit(self, x: int, y: int) -> tuple[str, int] | None:
-        """(axis, grab offset) when the 1-based cell lies on a divider line: the two borders facing each other."""
+    def _divider_hit(self, x: int, y: int) -> int | None:
+        """Return the grab offset for either of the two facing borders."""
         if self.zoom is not None or self.too_small():
             return None
         col, row = x - 1, y - 1
-        top, top_h, _, left_w = self._divider_state()
-        bottom = top + top_h  # first row of the host shell box
+        top_h, _ = self._divider_state()
+        bottom = HEADER_ROWS + top_h  # first row of the host shell box
         if row in (bottom - 1, bottom) and 0 <= col < self.cols:
-            return "h", row - bottom
-        if top <= row < bottom - 1 and col in (left_w - 1, left_w):
-            return "v", col - left_w
+            return row - bottom
         return None
 
-    def _drag_to(self, x: int, y: int, *, defer: bool) -> None:
-        axis, offset = self._drag
-        if axis == "v":
-            self._set_split("v", (x - 1) - offset, defer=defer)
-        else:
-            self._set_split("h", (y - 1) - offset - HEADER_ROWS, defer=defer)
+    def _drag_to(self, y: int) -> None:
+        if self._drag_offset is not None:
+            self._set_split(y - 1 - self._drag_offset - HEADER_ROWS, defer=True)
 
     def abort_drag(self) -> None:
         """Forget a drag in progress without sending anything (the UI is leaving)."""
-        self._drag = None
+        self._drag_offset = None
 
     def _end_drag(self) -> None:
-        if self._drag is not None:
-            self._drag = None
+        if self._drag_offset is not None:
+            self._drag_offset = None
             self.flush_resizes(final=True)
 
     def _divider_mouse(self, event: Mouse) -> bool:
@@ -1942,14 +2369,14 @@ class ProductModel:
         button = event.button
         if button & 64:
             return False  # wheel: normal pane handling (borders are not panes)
-        if self._drag is not None:
+        if self._drag_offset is not None:
             if event.release:
-                self._drag_to(event.x, event.y, defer=True)
+                self._drag_to(event.y)
                 self._end_drag()
                 return True
             if button & 32:  # motion; left button still held?
                 if button & 3 == 0:
-                    self._drag_to(event.x, event.y, defer=True)
+                    self._drag_to(event.y)
                 else:
                     self._end_drag()  # the release report was lost
                 return True
@@ -1958,12 +2385,16 @@ class ProductModel:
         if hit is None:
             return False
         if button & 3 == 0 and not button & 32 and not event.release:
-            self._drag = hit
+            self._drag_offset = hit
         return True
 
     def redraw(self, pane: PaneId) -> None:
         """Nudge the application's window size so it repaints at the real size."""
         r, c = self.sizes[pane]
+        if pane is PaneId.HOST_SHELL and self.shell_tabs.extra:
+            self.shell_tabs.sent_sizes.pop(self.shell_tabs.selected, None)
+            self.shell_tabs.resize(r, c)
+            return
         self._send(ClientType.RESIZE, pane=pane, rows=max(1, r - 1), cols=c)
         self._send(ClientType.RESIZE, pane=pane, rows=r, cols=c)
 
@@ -1982,6 +2413,40 @@ class ProductModel:
     def input_owner(self) -> str:
         owner = self.host_info().get("input_owner")
         return owner if owner in {"user", "manager"} else "unknown"
+
+    def takeover_target(self) -> dict[str, Any] | None:
+        """A copy of the backend's ``shell.takeover_target`` for the verified managed run, else None."""
+        target = (self.host_info().get("shell") or {}).get("takeover_target")
+        if isinstance(target, dict) and set(target) == {"generation", "request_id", "owner_epoch"}:
+            return dict(target)
+        return None
+
+    def host_input_block(self) -> tuple[str, str] | None:
+        """(reason, recovery) while typed keys must not reach the host shell; None when the user may type."""
+        info = self.host_info()
+        if self.shell_tabs.extra:
+            return None if self.shell_tabs.writable() else ("탭 입력 잠김", "Ctrl-] i 상태 확인")
+        if not info or self.pane_exited(PaneId.HOST_SHELL):
+            return None  # nothing known yet / exited: the existing paths decide
+        if info.get("automation_hold"):
+            return "자동화가 실험 시작을 입력 중", "잠시 뒤 다시 입력"
+        owner = self.input_owner()
+        shell = info.get("shell") or {}
+        unconfirmed = not shell.get("takeover_confirmed")
+        if owner == "user":
+            if shell.get("takeover_requested") and unconfirmed and shell.get("phase") == "experiment_started":
+                return "인수 요청됨 · 확인 대기", "prefix c(Ctrl-] c) 로 확인"
+            if shell.get("parent_mode") == "control_wait" and unconfirmed and not shell.get("request_id"):
+                return "wb-handoff 뒤 manager 제어 대기", "prefix t(Ctrl-] t) 로 인수 요청"
+            return None
+        if owner == "manager":
+            who = "Worker" if info.get("operated_by") == "worker" else "Manager"
+            if shell.get("takeover_requested"):
+                return "인수 요청됨 · 확인 대기", "prefix c(Ctrl-] c) 로 확인"
+            if self.takeover_target() is not None:
+                return f"{who} 실행 중", "입력하면 직접 입력 확인"
+            return f"{who} 사용 중 · 실행 대상 확인 불가", "prefix t(Ctrl-] t) 로 인수 요청"
+        return "host 입력 owner 확인 불가", "상태 갱신 대기 · prefix t 로 인수 요청"
 
     def shown_owner(self) -> str:
         """The host owner as shown: ``worker`` while the worker's terminal command runs (smoke-01 P2).
@@ -2005,6 +2470,8 @@ class ProductModel:
 
     def pane_exited(self, pane: PaneId) -> bool:
         """A pane whose process the backend reports as not alive (OMP: C-D62, host shell: C-D63)."""
+        if pane is PaneId.HOST_SHELL and self.shell_tabs.extra:
+            return False  # closed extra tabs must not invoke Enter-to-restart on main
         if pane not in RESTARTABLE:
             return False
         info = self.state.get("panes", {}).get(pane.value)
@@ -2062,6 +2529,9 @@ class ProductModel:
         extra = ""
         if pane is PaneId.HOST_SHELL:
             extra = f" owner={self.shown_owner()}"
+            block = self.host_input_block()
+            if block is not None:
+                extra += f" · 입력 보류: {block[0]}"
         note = " 따라잡음" if self.catching_up(pane) else ""
         if self.pane_exited(pane):
             note += " 다시 시작 중…" if pane in self._restarting else " 종료됨 (Enter: 다시 시작)"
@@ -2075,7 +2545,131 @@ class ProductModel:
         return (f" {self._pane_name(pane)}{zoom}{scroll}{' *FOCUS*' if pane is self.focus else ''} "
                 f"{self.pane_status(pane)}{extra}{note} ")
 
+    def host_buttons(self) -> list[tuple[str, int, int, str]]:
+        box = self.visible_boxes().get(PaneId.HOST_SHELL)
+        if not box or not self.host_control():
+            return []
+        y, left, _, width = box
+        return [("manager", y, left + width - 20, "[Manager]"),
+                ("worker", y, left + width - 10, "[Worker]")]
+
+    def _select_host(self, role: str) -> None:
+        control = self.host_control()
+        if not control or self.host_request or role == control["executor"]:
+            return
+        self.host_request = self._send(ClientType.SET_HOST_EXECUTOR, executor=role, epoch=control["epoch"])
+        self.notice = "담당 변경 응답 대기"
+        self.host_panel = None
+
+    def _panel_event(self, event: Any) -> None:
+        panel = self.host_panel
+        if (self.shell_tabs.tabs or self.shell_tabs.mode) and self.shell_tabs.event(event):
+            return
+        data = event.data if isinstance(event, Passthrough) else b""
+        if data in (b"\x1b", b"q") or isinstance(event, Command):
+            self.host_panel = None
+        elif data in (b"\x1b[B", b"\x1bOB"):
+            panel.page = min(panel.page + 1, panel.last)
+        elif data in (b"\x1b[A", b"\x1bOA"):
+            panel.page = max(0, panel.page - 1)
+        elif data in (b"w", b"W", b"\x17"):
+            self._select_host("worker")
+        elif data in (b"m", b"M", b"\x07"):
+            self._select_host("manager")
+
+    def panel_lines(self) -> list[str]:
+        panel = self.host_panel
+        if modal := self.shell_tabs.lines():
+            return modal
+        if self.shell_tabs.wide:
+            from .shell_panel import dashboard
+            return dashboard(self.shell_tabs).lines()
+        details = self.shell_details()
+        if self.shell_tabs.tabs:
+            return self.shell_tabs.panel_lines(details)
+        actions = "M Manager(공유) · W Worker" if self.host_control() else "Host 상태 및 복구 안내"
+        return panel.layout(self.rows, self.cols, "Host 상세", details, actions)
+
+    def shell_details(self) -> list[str]:
+        control = self.host_control()
+        details = self.shell_tabs.details()
+        if self.shell_tabs.tabs and not self.shell_tabs.wide and self.notice:
+            details.insert(0, self.notice)
+        if control and not self.shell_tabs.tabs:
+            if control["executor"] == "manager":
+                details.extend(["Manager 직접 실행 가능", "사용자 화면 공유 중", "Worker 전환까지 유지"])
+            else:
+                details.extend(["사용자 화면 비공유", "Manager 선택 시 직접 실행", "및 사용자 화면 공유"])
+            details.append("현재 화면 출력부터 공유 · 이전 스크롤 제외")
+            details.append("Worker 출력은 Manager가 항상 조회 가능")
+        if self.shell_tabs.tabs:
+            details.append(self.shell_tabs.section("시스템 상태"))
+            if self.boot_wait_text() or self.store_error_text() or self.isolation_warning() or self.important_log_warning():
+                details.append("경고 · 아래 복구 안내 확인")
+        details.extend([f"Manager {self._editor_label('manager')}", f"Worker {self._editor_label('worker')}",
+                        "OMP 흐린 추천 문구는 초안에 포함되지 않습니다"])
+        if not self.shell_tabs.tabs:
+            details.extend([self.notice, *self.status_lines()])
+        details.extend([*(self.host_input_block() or ()), *self.status_details()])
+        return details
+
     def status_lines(self) -> tuple[str, str]:
+        control = self.host_control()
+        warning = (self.boot_wait_text() or self.store_error_text() or self.isolation_warning()
+                   or self.important_log_warning())
+        if self.shell_tabs.extra:
+            return self.shell_tabs.status(warning)
+        if not control:
+            return self.status_details()
+        focus = self._pane_name(self.focus).split()[0].title()
+        blocked = self.host_input_block() or self.pane_exited(PaneId.HOST_SHELL)
+        entry = "잠김" if blocked else "가능"
+        command = self._host_command()
+        owner = str(command.get("owner") or "?").title() if command else "-"
+        role = control["executor"].title()
+        shared = role == "Manager"
+        other = " 타M공유" if self.shell_tabs.other_shared() else ""
+        first = f"초점{focus[0]} 입력{entry} 실행{owner[0]} 다음{role[0]}"
+        second = ("M공유중" if shared else "비공유") + other + (" 경고" if warning else "") + " Ctrl-] i"
+        if self.shell_tabs.tabs and self.cols < 70:
+            first, second = self.shell_tabs.compact_status(first, warning)
+        if self.cols >= 70:
+            other = other.replace("타M공유", "다른 탭 M공유")
+            first = f"focus: {self._pane_name(self.focus)} | Host 입력 {entry} | 실행 {owner} | 다음 {role}"
+            sharing = "사용자 화면 Manager 공유 중" if shared else "사용자 화면 비공유"
+            second = sharing + other + (" | 경고" if warning else "") + " | Ctrl-] i 상세·담당"
+            if self.shell_tabs.tabs:
+                sharing = ("종료" if self.pane_exited(PaneId.HOST_SHELL)
+                           else self.shell_tabs.sharing(self.shell_tabs.current))
+                second = self.shell_tabs.sharing_guide(sharing, other + (" 경고" if warning else ""))
+            automation = _plain(self._automation().get("state")) or "?"
+            first += f" | 자동화: {automation}"
+            if task := self.task_text():
+                first += " | " + task
+            if blocked:
+                second += " | " + (blocked[0] if isinstance(blocked, tuple) else "Host 종료")
+            for item in (self.usage_text(), self.automation_text(include_store_error=False),
+                         self.recovery_text(include_boot=False, compact_compatibility=True),
+                         f"backend: {self.state.get('phase', '?')}", self.worker_text()):
+                if item:
+                    if wcswidth(second) <= wcswidth(first):
+                        second += " | " + item
+                    else:
+                        first += " | " + item
+            if warning:
+                second += " | " + warning
+        return _clip(first, self.cols - 1), _clip(second, self.cols - 1)
+
+    def host_control(self) -> dict[str, Any]:
+        if self.shell_tabs.extra:
+            return self.shell_tabs.current
+        control = self.shell_tabs.current or self.host_info().get("host_control")
+        if (isinstance(control, dict) and control.get("executor") in ("worker", "manager")
+                and isinstance(control.get("epoch"), str) and control["epoch"]):
+            return control
+        return {}
+
+    def status_details(self) -> tuple[str, str]:
         shell = self.host_info().get("shell") or {}
         mode = RESTARTING_SHELL_MODE if PaneId.HOST_SHELL in self._restarting else shell.get("parent_mode", "unknown")
         automation = _plain(self._automation().get("state")) or "unknown"
@@ -2097,7 +2691,7 @@ class ProductModel:
         if important_warning:
             line1 = f"{important_warning} | {line1}"
         line2 = (f"backend: {self.state.get('phase', 'unknown')} | bridge manager={peer('manager')} "
-                 f"worker={peer('worker')} | 마지막 확인 {seen} | Ctrl-] ? 도움말")
+                 f"worker={peer('worker')} | 마지막 확인 {seen} | Ctrl-] ? 메뉴")
         extra = " | ".join(part for part in (self.recovery_text(include_boot=False, compact_compatibility=True), self.task_text(),
                                              self.usage_text(), self.automation_text(include_store_error=False))
                            if part)
@@ -2383,6 +2977,8 @@ class ProductModel:
     def footer(self) -> str:
         if self.closed_reason:
             return self.notice
+        if self.takeover_prompt is not None:
+            return PROMPT_FOOTER
         if self.kill_confirm_open:
             return KILL_CONFIRM_FOOTER
         if self.pause_confirm is not None:
@@ -2390,18 +2986,20 @@ class ProductModel:
         if self.stop_confirm is not None:
             return STOP_CONFIRM_FOOTER
         if self.menu_open:
-            return self.notice or "명령 메뉴: ↑/↓ + Enter · 숫자 1-9/0 · Esc 취소 · 키는 pane으로 전달되지 않음"
+            return self.menu_warning or self.notice or "명령 메뉴: / 검색 · ↑/↓ + Enter · Esc 취소 · 키는 pane으로 전달되지 않음"
         if self.parser.prefix_active:
             return ("prefix… Space 메뉴 · 한글 IME는 Ctrl+q/t/y(확인)/o(handoff)/r/e(mouse)/z/x(명령 중지) · 1/2/3 Tab [ = ? · "
-                    "영문 q t c h r m z x · ←↑↓→ 분할 · Ctrl-] 한 번 더 = 리터럴")
+                    "영문 q t c H r m z x · h/l 탭 j/k 영역 · ←↑↓→ 탭·높이 · Ctrl-] 한 번 더 = 리터럴")
         if self.resize_repeat_active:
-            return (f"{self.notice} · " if self.notice else "") + "←↑↓→ 계속 조절 · 다른 키는 종료 후 그대로 처리"
+            return (f"{self.notice} · " if self.notice else "") + "←↑↓→ 탭 전환·높이 조절 · 다른 키는 종료 후 그대로 처리"
         if self._mode is not None:
             return self.notice or ("SCROLL: PgUp/PgDn ↑/↓ Home/End (g/G) 이동 · q/Esc 종료 · "
                                    "키는 pane으로 전달되지 않음")
         if self.scrolled(self.focus):
             return self.notice or "SCROLL: 휠/Shift+PgUp·PgDn 이동 · 입력하면 live로 복귀"
         default = "원본 키는 focus pane으로 그대로 전달됩니다 · Ctrl-] Space 메뉴 · Ctrl-] q/Ctrl-q = detach"
+        if self.shell_tabs.tabs:
+            default = "Ctrl-] i 상세 · X 닫기 · R 이름 · 모든 셸 M Manager(화면 공유) / W Worker · " + default
         if self.mouse_capture:
             default += " · 휠/Shift+PgUp 스크롤 · 드래그: 복사 · Shift+드래그: 터미널 선택"
         return self.notice or default

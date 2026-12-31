@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "feature_id": "shared-host-local-control",
+  "revision": "p2",
+  "source_brief": {
+    "path": "BRIEF.md",
+    "revision": "b2"
+  },
+  "spec": {
+    "path": "SPEC.md",
+    "revision": "s2"
+  },
+  "scheduling": {
+    "max_open_child_threads": 4,
+    "max_parallel_writer_workspaces": 1,
+    "workspace_policy": "serial",
+    "dependency_gate": "integrated_and_validated",
+    "on_unavailable_isolation": "serial_with_disclosure"
+  },
+  "tickets": [
+    {
+      "id": "T06",
+      "path": "tickets/T06.md",
+      "kind": "implementation",
+      "depends_on": [],
+      "dependency_reasons": {},
+      "acceptance_ids": [
+        "AC-T06"
+      ],
+      "deliverable": "Host 조회와 실행 권한",
+      "write_scope_hint": [
+        "src/workbench/backend/**",
+        "src/workbench/contracts/**",
+        "src/workbench/policy/**",
+        "src/workbench/tasks/**",
+        "src/workbench/workflow/**",
+        "src/workbench/storage/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "worker": "worker"
+    },
+    {
+      "id": "T10",
+      "path": "tickets/T10.md",
+      "kind": "implementation",
+      "depends_on": [
+        "T06"
+      ],
+      "dependency_reasons": {
+        "T06": "T06의 검증된 계약이 필요하다."
+      },
+      "acceptance_ids": [
+        "AC-T10"
+      ],
+      "deliverable": "상태바와 담당 선택",
+      "write_scope_hint": [
+        "src/workbench/ui/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "worker": "worker"
+    },
+    {
+      "id": "T14",
+      "path": "tickets/T14.md",
+      "kind": "implementation",
+      "depends_on": [
+        "T06"
+      ],
+      "dependency_reasons": {
+        "T06": "T06의 검증된 계약이 필요하다."
+      },
+      "acceptance_ids": [
+        "AC-T14"
+      ],
+      "deliverable": "Manager와 Worker bridge",
+      "write_scope_hint": [
+        "omp_bridge/**",
+        "src/workbench/runtime/**",
+        "src/workbench/terminal/**",
+        "src/workbench/observation/**",
+        "src/workbench/ipc/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "worker": "worker"
+    },
+    {
+      "id": "P2-G",
+      "path": "tickets/P2-G.md",
+      "kind": "integration_verification",
+      "depends_on": [
+        "T06",
+        "T10",
+        "T14"
+      ],
+      "dependency_reasons": {
+        "T06": "T06의 검증된 계약이 필요하다.",
+        "T10": "T10의 검증된 계약이 필요하다.",
+        "T14": "T14의 검증된 계약이 필요하다."
+      },
+      "acceptance_ids": [
+        "AC-P2-G"
+      ],
+      "deliverable": "통합 검증",
+      "write_scope_hint": [
+        "tests/**",
+        "tools/**"
+      ],
+      "resource_claims": [
+        {
+          "resource": "orchestrator-workspace",
+          "mode": "exclusive"
+        }
+      ],
+      "workspace_requirement": "root_integration_workspace",
+      "owner": "root"
+    }
+  ],
+  "gate_items": [
+    {
+      "id": "G-T06",
+      "acceptance_ids": [
+        "AC-T06"
+      ],
+      "required_evidence_level": "runtime",
+      "owner_ticket": "T06",
+      "requires_tickets": [
+        "T06"
+      ],
+      "check": "현재 화면과 최근 변경분을 제한하여 조회한다. Worker의 미수신 결과와 알림을 보존한다. UI 분리와 출력 소실, 세션 변경을 구분한다. primary UI에서만 다음 담당을 지정한다. 실행 도중 변경해도 기존 ID·실행자·로그·중지·알림은 유지한다. 전송 직전 역할과 회차, 작업 범위를 확인하고 이전 요청, 부분 입력과 승인 밖 실행을 거절한다. Manager가 Worker 위임 없이 승인된 명령을 실행할 경로를 마련한다."
+    },
+    {
+      "id": "G-T10",
+      "acceptance_ids": [
+        "AC-T10"
+      ],
+      "required_evidence_level": "runtime",
+      "owner_ticket": "T10",
+      "requires_tickets": [
+        "T06",
+        "T10"
+      ],
+      "check": "상단 상태에서 포커스·입력·실행·다음 담당을 우선하고 세부 정보와 경고는 접근 가능하게 한다. 30·80·120·200열에서 폭과 클릭 좌표를 확인한다. Host 제목의 Worker/Manager 및 키보드 선택은 입력과 경계 드래그를 유발하지 않는다. 거절이나 지연 때는 서버 확정 상태를 따른다."
+    },
+    {
+      "id": "G-T14",
+      "acceptance_ids": [
+        "AC-T14"
+      ],
+      "required_evidence_level": "runtime",
+      "owner_ticket": "T14",
+      "requires_tickets": [
+        "T06",
+        "T14"
+      ],
+      "check": "Pi 및 OMP가 인증된 역할로 backend에 같은 Host 조회와 실행을 요청한다. 기존 Worker 실행과 알림을 유지한다. Manager Host 거절을 로컬 bash로 우회하지 않는다."
+    },
+    {
+      "id": "G-P2-G",
+      "acceptance_ids": [
+        "AC-P2-G"
+      ],
+      "required_evidence_level": "runtime",
+      "owner_ticket": "P2-G",
+      "requires_tickets": [
+        "T06",
+        "T10",
+        "T14",
+        "P2-G"
+      ],
+      "check": "사용자가 지적한 상태 누락과 Manager 사용 경로를 독립 검증한다. 조회·승인·실행·전환·중지·완료 수신과 클릭·키보드를 함께 검증하며 실제 엔진과 모의를 구분한다."
+    }
+  ],
+  "requirements_identity": "1abcb9077532463a1a1caed6718e58e7ae6c751b840d567829494acfa8e8ea9e"
+}

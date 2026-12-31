@@ -242,8 +242,9 @@ class _RealShell(tf.ServiceFixture):
 
     def test_claim_before_the_control_wait_is_reported_truthfully(self):
         # a shell slower than the preparation wait: the claim fails before wb-handoff is processed
+        marker = self.home / "prepare-expiry-executions"
         with mock.patch.object(flow_terminal, "PREPARE_WAIT", 0.0):
-            result = self.run_tool({"command": "echo never-runs", "wait": 10})
+            result = self.run_tool({"command": f"printf X >> {marker}", "wait": 10})
         self.assertEqual(result["status"], "start_failed", result)
         failed = self.records("terminal_start_failed")[-1]
         if result["host_terminal"] == {"input_owner": "user", "parent_mode": "manual_prompt"}:
@@ -258,6 +259,55 @@ class _RealShell(tf.ServiceFixture):
             self.assertEqual(self.pane.state["input_owner"], "user", "the user can take it back (C-D58)")
             self.pane.request_takeover()  # the recovery the detail names
         self.assert_returned()
+        self.assertFalse(marker.exists(), "expired preparation must not launch later")
+        fresh = self.run_tool({"command": f"printf X >> {marker}", "wait": 30})
+        self.assertEqual(("exited", 0), (fresh["status"], fresh["exit_code"]))
+        self.assertEqual("X", marker.read_text(), "fresh preparation executes exactly once")
+
+    def test_popup_target_is_revalidated_on_real_running_shell_and_no_input_is_replayed(self):
+        from workbench.terminal.shell_g2.prototype import UnsafeShellState
+        output = self.home / "popup-answer"
+        running = self.run_tool({"command": f"read -r answer; printf '%s' \"$answer\" > {output}", "wait": 0})
+        self.assertEqual("running", running["status"], running)
+        self.assertTrue(tf.wait_until(lambda: self.pane.shell_state().get("takeover_target") is not None, 5))
+        target = dict(self.pane.shell_state()["takeover_target"])
+        for field, value in (("generation", target["generation"] + 1),
+                             ("owner_epoch", target["owner_epoch"] + 1), ("request_id", "other-run")):
+            with self.subTest(field=field), self.assertRaises(UnsafeShellState):
+                self.pane.takeover_current({**target, field: value})
+            self.assertEqual("manager", self.pane.state["input_owner"])
+            self.assertFalse(output.exists())
+        confirmed = self.pane.takeover_current(target)
+        self.assertTrue(confirmed["takeover_confirmed"])
+        self.assertEqual("user", confirmed["input_owner"])
+        self.assertFalse(output.exists(), "takeover itself sends no triggering character or paste")
+        with self.assertRaises(UnsafeShellState):
+            self.pane.takeover_current(target)  # confirmation is not replayable against the new owner
+        self.type(b"fresh-answer\n")
+        self.assertTrue(tf.wait_until(lambda: output.exists() and output.read_text() == "fresh-answer", 5))
+        self.assertTrue(tf.wait_until(lambda: not self.pane.request_in_flight(), 10))
+        self.assert_returned()
+
+    def test_queued_input_blocks_handoff_and_partial_line_blocks_automatic_start(self):
+        from workbench.terminal.shell_g2.prototype import UnsafeShellState
+        # Hold the I/O lock so the real pump cannot consume the deterministic queue fixture.
+        with self.pane.io_lock:
+            self.pane._pending.extend(b"queued-input")
+            try:
+                with self.assertRaises(UnsafeShellState):
+                    self.pane.handoff()
+                self.assertEqual(b"queued-input", bytes(self.pane._pending))
+                self.assertEqual("user", self.pane.state["input_owner"])
+            finally:
+                self.pane._pending.clear()  # remove only the fixture bytes, never submit them
+        self.type(b"printf UNFINISHED")
+        self.assertTrue(tf.wait_until(lambda: not self.idle(), 5),
+                        "unsubmitted user input must make the HostShellPort busy")
+        result = self.run_tool({"command": "printf MUST_NOT_RUN", "wait": 0})
+        self.assertEqual("host_terminal_busy", result["status"], result)
+        self.assertNotIn(b"MUST_NOT_RUN", self.ui)
+        self.type(b"\x03")
+        self.assertTrue(tf.wait_until(self.idle, 5))
 
     # -- C-D58: a handoff the user typed is not taken away --------------------------------------------
     def test_user_initiated_handoff_is_left_alone(self):

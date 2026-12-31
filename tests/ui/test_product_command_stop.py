@@ -182,7 +182,7 @@ class ConfirmTests(unittest.TestCase):
         cancels = {"Esc": b"\x1b", "Enter": b"\r", "Space": b" ", "Tab": b"\t", "Ctrl-c": b"\x03", "k": b"k",
                    "y": b"y", "digit": b"1", "q": b"q", "ㅂ": "ㅂ".encode(), "paste": b"\x1b[200~x\x1b[201~",
                    "wheel": b"\x1b[<64;5;5M", "click": b"\x1b[<0;5;5M", "prefix q": P + b"q",
-                   "prefix k": P + b"k", "prefix Space": P + b" "}
+                   "prefix k": P + b"K", "prefix Space": P + b" "}
         for name, keys in cancels.items():
             with self.subTest(cancel=name):
                 model, sender = self.opened()
@@ -224,12 +224,12 @@ class ConfirmTests(unittest.TestCase):
 
     def test_it_never_overlaps_the_other_confirmations(self):
         model, sender = self.opened()
-        model.handle_input(P + b"k")  # the modal judges this key: not a confirm, so it cancels and runs nothing
+        model.handle_input(P + b"K")  # the modal judges this key: not a confirm, so it cancels and runs nothing
         self.assertFalse(model.stop_confirm_open)
         self.assertFalse(model.kill_confirm_open)
         self.assertEqual([], sender.sent)
         model, sender = make(command())
-        model.handle_input(P + b"k")
+        model.handle_input(P + b"K")
         model.handle_input(P + b"x")
         self.assertFalse(model.kill_confirm_open or model.stop_confirm_open)
         self.assertEqual([], sender.sent)

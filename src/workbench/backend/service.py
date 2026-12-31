@@ -530,6 +530,7 @@ class Backend:
             hold=self._hold_reason, metadata=self._metadata_event,
             subject_log=self.subject_log,
             subject_capture_failure=self._mark_important_capture_unknown)
+        self.flow.shell_generation = self.shell_tabs.live_generation
         self.handoffs.configure(policy=self.flow, active_task=self.flow.active_task)
         # per-command stop (command-stop CS-02); an id only the journal knows is a previous backend's (CS-05)
         self.command_stop = CommandStopService(journal=self.handoffs.record,
@@ -537,10 +538,10 @@ class Backend:
         self.flow.command_stop = self.command_stop  # CS-09: a running experiment's host command is stoppable
         self.flow.inbox_call = self._inbox_call  # TI-11: to_worker request_id link check/commit over the Hub link
         self.flow.stop_forbidden = self._omp_pane_pids  # a stop never signals an OMP pane (explicit forbidden set)
-        self.terminal = TerminalService(
-            handoffs=self.handoffs, host_shell=self._host_shell_port, gate=host_gate,
+        self._terminal_options = dict(
+            handoffs=self.handoffs,
             log_root=ensure_private_dir(layout.workflow / TERMINAL_DIRECTORY), automation=self._automation_port,
-            paused=self._automation_paused, hold=lambda: self._hold_reason(ActorRole.WORKER),
+            paused=self._automation_paused, hold=self._hold_reason,
             activity=self.flow.experiment_host_activity,
             sensitive_values=self._sensitive_values, active_task=self.flow.active_task,
             task_commands=self.flow.active_commands,  # C-D69 (6): a Task's commands are the only ones run
@@ -556,8 +557,11 @@ class Backend:
             task_status=self._task_status, forbidden=self._omp_pane_pids,
             # CS-O01: one refusal of a task-less command after a free-work cancel, and the after_cancel_of mark
             cancel_fence=self.flow.take_cancel_fence, after_cancel_of=self.flow.after_cancel_of)
-        self.flow.terminal_runs = self.terminal.runs_for_task  # C-D69 (6)(d): the done report's commands run
-        self.flow.host_commands = self.terminal.commands_for_task  # CS-08: cancel response and Task views
+        self.terminal = TerminalService(**self.shell_tabs.terminal_options("main"),
+                                        host_shell=self._host_shell_port, gate=host_gate)
+        self.flow.terminal_runs = self.terminal.runs_for_task  # the shared journal covers every local tab
+        self.flow.host_commands = lambda task_id: (
+            self.terminal.commands_for_task(task_id) + self.shell_tabs.commands_for_task(task_id))
         self.flow.previous_host_command = self._previous_task_command
         self.watchdog = self._make_watchdog()  # C-D70: status checks, stalled/restart/recovery notices
         # p27-cd70-02 Q2: a manager follow-up the worker accepted re-arms the status checks and worker_stalled
@@ -749,7 +753,13 @@ class Backend:
         # A restart request handled above may have replaced a pane: pump the current set.
         for pane in list(self.panes.values()):
             for chunk in pane.pump():
-                self.ui.broadcast(chunk)
+                if getattr(chunk, "primary_only", False):
+                    self.ui.primary_display(chunk)
+                else:
+                    self.ui.broadcast(chunk)
+        if getattr(self, "_shell_tabs", None):
+            for chunk in self.shell_tabs.pump():
+                self.ui.primary_display(chunk)
         self._run_restart_jobs()  # C-D70 (3): the manager's restart_worker, on this loop (it owns the panes)
         self._poll_model_events()
         self._refresh_important_storage()
@@ -861,6 +871,7 @@ class Backend:
         if self._isolation_thread is not None:
             self._isolation_thread.join(ISOLATION_JOIN_TIMEOUT)
         refs = self.process_refs()
+        tab_problems = self.shell_tabs.close() if getattr(self, "_shell_tabs", None) else []
         if self.ui is not None:
             self.ui.stop_accepting()
         closed: list[dict[str, Any]] = []
@@ -909,8 +920,9 @@ class Backend:
                     + (["left_session_processes_alive"] if left_running else [])
                     + (["previous_backend_survivors_alive"] if previous else [])
                     + (["omp_detached_children_alive"] if children["alive"] else []))
+        problems.extend(tab_problems)
         result = {"panes": closed, "processes": evidence,
-                  "verified": all(state == "dead" for state in evidence.values()) and not left_running
+                  "verified": not tab_problems and all(state == "dead" for state in evidence.values()) and not left_running
                   and not previous and not children["alive"],
                   "left_running": left_running, "omp_children": children,
                   "previous_survivors": [{name: item.get(name) for name in ("survivor_id", "name", "pid", "comm")}
@@ -937,6 +949,12 @@ class Backend:
                 refs[pane.pane_id.value] = pane.ref
         if self.shell is not None and self.shell._supervisor_ref is not None:
             refs["supervisor"] = self.shell._supervisor_ref
+        for key, tab in getattr(getattr(self, "_shell_tabs", None), "extra", {}).copy().items():
+            if tab.pane.ref is not None:
+                refs[f"shell_{key}"] = tab.pane.ref
+            supervisor = getattr(tab.pane, "_supervisor_ref", None)
+            if supervisor is not None:
+                refs[f"supervisor_{key}"] = supervisor
         return refs
 
     def _record(self) -> dict[str, Any]:
@@ -984,11 +1002,22 @@ class Backend:
                 peer = self.bridge.peer(role, 0) if self.bridge else None
             except BridgeDisconnected:
                 peer = None
+            matches = bool(peer and isinstance(pane, OmpPane) and peer.pid == pane.pid)
+            cached = getattr(self.bridge, "editor_state", None)
+            editor_state = "unknown"
+            if matches and callable(cached):
+                try:
+                    value = cached(role, peer)
+                    if value in ("empty", "draft"):
+                        editor_state = value
+                except BridgeDisconnected:
+                    pass
             state[role] = {"connected": peer is not None,
+                           "editor_state": editor_state,
                            "session_id": peer.session_id if peer else None,
                            "generation": peer.generation if peer else None,
                            "pid": peer.pid if peer else None,
-                           "pid_matches_pane": bool(peer and isinstance(pane, OmpPane) and peer.pid == pane.pid)}
+                           "pid_matches_pane": matches}
         return state
 
     # -- ui_v1 controller ------------------------------------------------
@@ -1017,6 +1046,7 @@ class Backend:
                 "shared_attachments": len(self.ui.shared) if self.ui is not None else 0,
                 "focus": self.focus.value,
                 "panes": self._panes_view(task),
+                "shell_tabs": self.shell_tabs.views() if isinstance(getattr(self, "shell", None), ShellPane) else [],
                 "bridge": self.bridge_state(), "automation": (automation := self._automation_view()),
                 "task": task,
                 "worker": self.flow.worker_view() if self.flow else {"state": "idle", "task_id": None},
@@ -1365,6 +1395,8 @@ class Backend:
         """A pane's ui_v1 info; the host shell also says who operates it (``operated_by``, smoke-01 P2)."""
         info = dict(pane.info())
         if host:
+            if isinstance(pane, ShellPane):
+                info["host_control"] = pane.host_control.view()
             terminal = getattr(self, "terminal", None)
             try:
                 info["operated_by"] = terminal.host_operator() if terminal is not None else None
@@ -1389,6 +1421,22 @@ class Backend:
                          for key, value in snapshot["panes"].items()}
         view.pop("ui", None)
         return view
+
+    @property
+    def shell_tabs(self):
+        from workbench.backend.shell_tabs import ShellTabs
+        if not hasattr(self, "_shell_tabs"):
+            self._shell_tabs = ShellTabs(self)
+        return self._shell_tabs
+
+    def shell_tab(self, fields):
+        try:
+            return self.shell_tabs.request(fields)
+        except (ValueError, RuntimeError, OSError, ImportError) as exc:
+            detail = str(exc)
+            if detail not in {"shell_busy", "shell_target_changed", "unsupported_shell_action"}:
+                detail = type(exc).__name__
+            raise Held(Reason.INVALID_MESSAGE, f"shell_tab refused: {detail}") from exc
 
     def replay(self) -> list[DisplayChunk]:
         return [chunk for pane in self.panes.values() for chunk in pane.replay()]
@@ -1448,18 +1496,29 @@ class Backend:
         self._pane(pane_id)
         self.focus = pane_id
 
-    def _shell_action(self, action: str) -> dict[str, Any]:
+    def _shell_action(self, action: str, *args: Any) -> dict[str, Any]:
         if self.shell is None:
             raise Held(Reason.PANE_UNAVAILABLE, "host shell is not running")
         if self.shell.exited():
             raise Held(Reason.PANE_UNAVAILABLE, "host shell has exited; restart it first")
         try:
-            return getattr(self.shell, action)()
+            return getattr(self.shell, action)(*args)
         except UnsafeShellState as exc:
             reason = Reason.HANDOFF_HELD if action == "handoff" else Reason.TAKEOVER_HELD
             raise Held(reason, str(exc)) from exc
         except OSError as exc:
             raise Held(Reason.INPUT_TARGET_UNKNOWN, f"shell control unavailable: {exc}") from exc
+
+    def decide_host_commands(self, approval_id: str, approve: bool) -> dict[str, Any]:
+        raise Held(Reason.HOST_SHELL_AUTOMATION, "approval_not_required")
+
+    def set_host_executor(self, executor: str, epoch: str) -> dict[str, Any]:
+        if self.shell is None or self.shell.exited():
+            raise Held(Reason.PANE_UNAVAILABLE, "Host unavailable")
+        try:
+            return self.shell.host_control.select(executor, epoch)
+        except ValueError as exc:
+            raise Held(Reason.HOST_SHELL_AUTOMATION, str(exc)) from exc
 
     def takeover_request(self) -> dict[str, Any]:
         return self._shell_action("request_takeover")
@@ -1467,15 +1526,27 @@ class Backend:
     def takeover_confirm(self) -> dict[str, Any]:
         return self._shell_action("confirm_takeover")
 
+    def takeover_current(self, target: dict[str, Any]) -> dict[str, Any]:
+        return self._shell_action("takeover_current", target)
+
     def handoff(self) -> dict[str, Any]:
         return self._shell_action("handoff")
 
+    def _local_shells(self):
+        if self.shell is not None:
+            yield "main", self.shell
+        for key, tab in getattr(getattr(self, "_shell_tabs", None), "extra", {}).copy().items():
+            if tab.kind == "local":
+                yield key, tab.pane
+
     def _active_work(self) -> list[dict[str, Any]]:
         active: list[dict[str, Any]] = []
-        # An exited or killed shell has no work left: its request was closed as unknown (C-D63).
-        if self.shell is not None and not self.shell.exited():
-            observed = self.shell.shutdown_work()
-            state = self.shell.shell_state()
+        for key, shell in self._local_shells():
+            if shell.exited():
+                continue
+            first = len(active)
+            observed = shell.shutdown_work()
+            state = shell.shell_state()
             if observed['processes']:
                 active.append({'kind': 'shell_jobs', 'foreground_group': observed['foreground_group'],
                                'processes': observed['processes']})
@@ -1485,6 +1556,11 @@ class Backend:
                 active.append({"kind": "shell_request", "request_id": state["request_id"], "phase": state["phase"]})
             if state["parent_mode"] == "manual_foreground":
                 active.append({"kind": "shell_foreground", "detail": "a manual program is in the foreground"})
+            if key != "main":
+                for entry in active[first:]:
+                    entry.update(shell_id=key, generation=shell.generation)
+        if getattr(self, "_shell_tabs", None):
+            active.extend(self.shell_tabs.shutdown_work())
         for role, _ in OMP_ROLES:
             try:
                 idle = self.bridge.probe(role, timeout=0.5).get("idle") if self.bridge else None
@@ -1495,9 +1571,12 @@ class Backend:
         automation = self._automation_view()
         if automation.get("state") not in {"not_configured", "idle", "paused", "cancelled"}:
             active.append({"kind": "automation", "state": automation.get("state")})
-        task = self.flow.task_view() if self.flow else None
-        if task is not None and task.get("run_id") is not None:
-            active.append({"kind": "task_run", "task_id": task["task_id"], "run_id": task["run_id"]})
+        if self.flow and hasattr(self.flow, "shutdown_runs"):
+            active.extend(self.flow.shutdown_runs())
+        elif self.flow:
+            task = self.flow.task_view()
+            if task is not None and task.get("run_id") is not None:
+                active.append({"kind": "task_run", "task_id": task["task_id"], "run_id": task["run_id"]})
         # CW-19: processes the previous backend left running are listed; Workbench never ends them itself
         for item in self.survivors.alive():
             active.append({"kind": "previous_survivor", "survivor_id": item["survivor_id"], "name": item["name"],
@@ -1830,9 +1909,58 @@ class Backend:
             if terminal is None:
                 return {"status": "rejected", "reason": "terminal_unavailable"}
             if request.get("tool") == ABANDON_TOOL:  # C-D68 (8): a terminal call stopped waiting
+                if getattr(self, "_shell_tabs", None):
+                    terminal = self.shell_tabs.waiter(peer, request, abandon=True) or terminal
                 return terminal.abandon(peer.role, request)
+            args = request.get("args")
+            if isinstance(args, dict) and isinstance(getattr(self, "shell", None), ShellPane):
+                return self.shell_tabs.route(peer, request)
+            if isinstance(args, dict) and args.get("observe") is True:
+                return self._observe_host(peer, request)
             return terminal.handle(peer.role, request)
         return self.handoffs.handle(peer.role, request)
+
+    def _host_call(self, peer: Any, request: dict[str, Any], terminal: TerminalService, *, pane=None) -> dict[str, Any]:
+        from workbench.backend.host_control import HostAccess
+
+        args = request["args"]
+        if self._bridge_peer(peer.role) is not peer or (peer.session_id, peer.generation) != (
+                request.get("session_id"), request.get("generation")):
+            return {"status": "rejected", "reason": "host_session_changed"}
+        fields = {k: v for k, v in args.items() if k in ("command", "stop") or v not in (None, "", [], False)}
+        if "commands" in fields:
+            return {"status": "rejected", "reason": "approval_not_required"}
+        if not fields.get("command"):
+            return terminal.handle(peer.role, request, host_access=True)
+        try:
+            access = HostAccess.capture(self, peer, request, pane=pane)
+            if not isinstance(fields.get("command"), str):
+                raise ValueError("invalid_command")
+            access.authorize(fields["command"])
+        except ValueError as exc:
+            return {"status": "rejected", "reason": str(exc)}
+        except Exception:
+            return {"status": "rejected", "reason": "host_scope_unavailable"}
+        return terminal.handle(peer.role, request, host_access=access)
+
+    def _observe_host(self, peer: Any, request: dict[str, Any], *, pane=None) -> dict[str, Any]:
+        """Read the permitted PTY copy without touching terminal result delivery or the journal."""
+        args = request["args"]
+        if set(args) - {"observe", "cursor", "command", "stop", "epoch", "commands"} or any(
+                args.get(name) not in (None, "", []) for name in ("command", "stop", "commands")):
+            return {"status": "rejected", "reason": "invalid_arguments"}
+        role = ActorRole(peer.role)
+        shell = self.shell if pane is None else pane
+        if (role not in (ActorRole.WORKER, ActorRole.MANAGER) or shell is None or shell.exited()
+                or self._bridge_peer(role) is not peer or peer.session_id != request.get("session_id")
+                or peer.generation != request.get("generation")):
+            return {"status": "rejected", "reason": "host_session_changed"}
+        sensitive = self._sensitive_values()
+        with shell.io_lock:
+            if (pane is None and self.shell is not shell or self._bridge_peer(role) is not peer
+                    or getattr(shell, "tab_closed", False)):
+                return {"status": "rejected", "reason": "host_session_changed"}
+            return shell.host_control.observe(role.value, args, self.ui.attached is not None, sensitive)
 
     def _inbox_call(self, op: str, **fields: Any) -> Any:
         """One hub_v1 call over this backend's Hub link (``unavailable`` while there is none)."""
@@ -1917,6 +2045,9 @@ class Backend:
         terminal = self.terminal
         if terminal is not None:
             terminal.peer_gone(peer.role, peer.session_id, peer.generation)
+            for tab in getattr(getattr(self, "_shell_tabs", None), "extra", {}).copy().values():
+                if tab.terminal:
+                    tab.terminal.peer_gone(peer.role, peer.session_id, peer.generation)
 
     def _tool_result_undelivered(self, peer: Any, request: dict[str, Any]) -> None:
         """A tool result the bridge could not write to its session (p27-cd68-fix-01 P2-1).
@@ -1926,13 +2057,15 @@ class Backend:
         """
         terminal = self.terminal
         if request.get("tool") == TERMINAL_TOOL and terminal is not None:
+            if getattr(self, "_shell_tabs", None):
+                terminal = self.shell_tabs.waiter(peer, request) or terminal
             terminal.undelivered(peer.role, request)
 
     def _worker_notice(self, notice: Any) -> str:
         """C-D68 (8): one Workbench notice to the worker OMP; see ``_notice``."""
         return self._notice(ActorRole.WORKER, notice)
 
-    def _notice(self, role: Any, notice: Any) -> str:
+    def _notice(self, role: Any, notice: Any, *, expected_session=None) -> str:
         """C-D68 (8), C-D70: one Workbench notice to the ``role`` OMP (the bridge ``notice`` frame).
 
         It holds the worker's delivery lock, which every mailbox delivery (a
@@ -1952,6 +2085,8 @@ class Backend:
             peer = bridge.peer(role, 0)
         except (BridgeDisconnected, MailboxError):
             return "not_connected"
+        if expected_session is not None and expected_session != (peer.session_id, peer.generation):
+            return "expired"
         lock = bridge.delivery_lock(role)
         if not lock.acquire(timeout=NOTICE_LOCK_WAIT):
             return "deferred"  # a delivery to this OMP is in progress: its turn

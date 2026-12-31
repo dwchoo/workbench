@@ -204,7 +204,9 @@ class ManagedLifecycleProbe(ShellProcess):
             self.manual_prompt_confirmed = False
         if event.startswith(f"WAIT:{self.pid}:"):
             self.control_wait_seen = True
+            self.manual_prompt_confirmed = False
         if event == f"TAKEOVER_ACK:{self.pid}":
+            self.control_wait_seen = False
             self._takeover_ack = True
         elif event == "READY" and self._takeover_ack:
             self.manual_prompt_confirmed = True
@@ -333,19 +335,25 @@ class ManagedLifecycleProbe(ShellProcess):
                 raise UnsafeShellState("managed lifecycle holds user input")
             super().send_user(data)
 
+    def _flush_takeover(self) -> None:
+        # The current WAIT is no longer available to automation once we commit
+        # to sending TAKEOVER, even if ACK and the next prompt have not arrived.
+        self.control_wait_seen = False
+        slave = fcntl.ioctl(self.master_fd, 0x5441, os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
+        try:
+            termios.tcflush(slave, termios.TCIFLUSH)
+        finally:
+            os.close(slave)
+        if os.write(self._request_fd, b"TAKEOVER\n") != len(b"TAKEOVER\n"):
+            raise OSError("partial takeover; no retry")
+
     def release_control(self) -> None:
         with self.boundary.lock:
             self._drain(0)
-            if not self.lifecycle.returned:
+            if not self.lifecycle.returned or not self.control_wait_seen:
                 raise UnsafeShellState("lifecycle has no confirmed control return")
             try:
-                slave = fcntl.ioctl(self.master_fd, 0x5441, os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
-                try:
-                    termios.tcflush(slave, termios.TCIFLUSH)
-                finally:
-                    os.close(slave)
-                if os.write(self._request_fd, b"TAKEOVER\n") != len(b"TAKEOVER\n"):
-                    raise OSError("partial takeover")
+                self._flush_takeover()
             except OSError:
                 self.lifecycle.fail_unknown("control_release_failure")
                 self.boundary.fail_closed()

@@ -141,6 +141,7 @@ class RefusalTests(ServiceFixture):
         self.assertIsNone(self.gate.owner)
 
     def test_only_the_worker_may_use_the_tool(self):
+        # T06: manager without verified host_access is still refused; unknown roles are refused.
         result = self.run_tool({"command": "true"}, role=ActorRole.MANAGER)
         self.assertEqual((result["status"], result["reason"]), ("rejected", "tool_not_allowed_for_role"))
         self.assert_nothing_typed()
@@ -218,6 +219,7 @@ class RefusalTests(ServiceFixture):
         self.assertNotIn("user's again", result["detail"])
         self.assertIn("could not confirm", result["detail"])
         self.assertIn("prefix t", result["detail"])
+        self.assertIn("force-kill it (prefix Ctrl-k)", result["detail"])
         self.assertEqual(result["host_terminal"], {"input_owner": "manager", "parent_mode": "control_wait"})
         failed = next(r for r in journal(self.root) if r["type"] == "terminal_start_failed")
         self.assertIs(failed["returned_to_user"], False)

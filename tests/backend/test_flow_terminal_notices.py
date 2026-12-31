@@ -592,11 +592,14 @@ class NonBlockingFetchTests(NoticeFixture):
 
 class AbandonTests(NoticeFixture):
     def test_only_the_worker_and_a_tool_call_id(self):
-        result = self.terminal.abandon(ActorRole.MANAGER, call({"tool_call_id": "x"}, tool=ABANDON_TOOL))
-        self.assertEqual(result["status"], "rejected")
-        for args in ({}, {"tool_call_id": ""}, {"tool_call_id": 5}, {"tool_call_id": "x" * 300}, None):
-            result = self.terminal.abandon(ActorRole.WORKER, call(args, tool=ABANDON_TOOL))
-            self.assertEqual((result["status"], result["reason"]), ("rejected", "invalid_arguments"), args)
+        # T14: both worker and manager may abandon their own terminal wait; unknown roles stay rejected.
+        for bad_role in ("system", "user"):
+            result = self.terminal.abandon(bad_role, call({"tool_call_id": "x"}, tool=ABANDON_TOOL))
+            self.assertEqual(result["status"], "rejected")
+        for role in (ActorRole.WORKER, ActorRole.MANAGER):
+            for args in ({}, {"tool_call_id": ""}, {"tool_call_id": 5}, {"tool_call_id": "x" * 300}, None):
+                result = self.terminal.abandon(role, call(args, tool=ABANDON_TOOL))
+                self.assertEqual((result["status"], result["reason"]), ("rejected", "invalid_arguments"), (role, args))
 
 
 class NoticePortTests(unittest.TestCase):

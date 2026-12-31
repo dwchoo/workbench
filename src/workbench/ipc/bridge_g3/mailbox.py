@@ -19,7 +19,7 @@ import socketserver
 import stat
 from threading import Condition, Lock, RLock, Thread
 import time
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Literal, Mapping
 from uuid import UUID, uuid4, uuid5
 
 from workbench.contracts.v1 import (
@@ -435,6 +435,20 @@ class G3BridgeServer:
             if self._closed:
                 raise BridgeDisconnected("bridge server is closed")
             return self._peers[target].public
+
+    def editor_state(self, role: ActorRole | str, peer: BridgePeer | None) -> Literal["empty", "draft", "unknown"]:
+        """Read only the current connection's cached editor booleans, without IPC."""
+        target = _role(role)
+        with self._condition:
+            live = self._peers.get(target)
+            if self._closed or live is None or live.public is not peer or live.state is None:
+                return "unknown"
+            state = live.state
+            if (state.get("sessionId") != peer.session_id or type(state.get("generation")) is not int
+                    or state["generation"] != peer.generation or state.get("editorKnown") is not True):
+                return "unknown"
+            empty = state.get("editorEmpty")
+            return "empty" if empty is True else "draft" if empty is False else "unknown"
 
     def request(self, role: ActorRole | str, frame: Mapping[str, Any], timeout: float = 5,
                 *, expected_peer: tuple[str, int] | None = None,

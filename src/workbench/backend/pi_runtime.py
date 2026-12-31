@@ -104,7 +104,7 @@ def prepare_home(data_root: Path, environment: Mapping[str, str], *, role: str =
 
 
 WORKER_TOOLS = ('read', 'ls', 'grep', 'find', 'to_manager', 'terminal', 'workbench_records', 'workbench_logs')
-MANAGER_TOOLS = ('read', 'ls', 'grep', 'find', 'bash', 'edit', 'write', 'to_worker',
+MANAGER_TOOLS = ('read', 'ls', 'grep', 'find', 'bash', 'edit', 'write', 'to_worker', 'terminal',
                  'restart_worker', 'workbench_status', 'stop_survivor', 'stop_command',
                  'workbench_inbox', 'workbench_records', 'workbench_logs')
 ROLE_TOOLS = {'manager': MANAGER_TOOLS, 'worker': WORKER_TOOLS}

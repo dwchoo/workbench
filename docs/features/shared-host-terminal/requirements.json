@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "revision": "r1",
+  "authority": "2026-12-30 사용자 ‘진행해.’ — 5개 결정 반영 뒤 Phase 1 결함 수정 및 SSH 선행 실험",
+  "acceptance_ids": [
+    "AC-T01",
+    "AC-T02",
+    "AC-T03",
+    "AC-T04",
+    "AC-T05",
+    "AC-T20",
+    "AC-P1-G"
+  ],
+  "gate_items": [
+    {
+      "id": "G-T01",
+      "acceptance_ids": [
+        "AC-T01"
+      ],
+      "required_evidence_level": "fixture"
+    },
+    {
+      "id": "G-T02",
+      "acceptance_ids": [
+        "AC-T02"
+      ],
+      "required_evidence_level": "runtime"
+    },
+    {
+      "id": "G-T03",
+      "acceptance_ids": [
+        "AC-T03"
+      ],
+      "required_evidence_level": "runtime"
+    },
+    {
+      "id": "G-T04",
+      "acceptance_ids": [
+        "AC-T04"
+      ],
+      "required_evidence_level": "runtime"
+    },
+    {
+      "id": "G-T05",
+      "acceptance_ids": [
+        "AC-T05"
+      ],
+      "required_evidence_level": "runtime"
+    },
+    {
+      "id": "G-T20",
+      "acceptance_ids": [
+        "AC-T20"
+      ],
+      "required_evidence_level": "runtime"
+    },
+    {
+      "id": "G-P1-G",
+      "acceptance_ids": [
+        "AC-P1-G"
+      ],
+      "required_evidence_level": "runtime"
+    }
+  ]
+}

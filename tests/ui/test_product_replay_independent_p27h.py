@@ -55,7 +55,7 @@ def flood(total: int, tail: bytes):
 def geometry(lines: list[str]) -> list[tuple[int, int, int, int]]:
     """(row0, col0, height, width) of each pane interior, from the UI's own border rows (ACS l/k/m/j/q/x).
 
-    C-D58 layout, returned in PANES order: manager (top left), worker (top right), host shell (full width below).
+    Tabbed layout in screen order: active agent, host shell.
     """
     top = next(i for i, ln in enumerate(lines) if ln.startswith("lq"))
     upper_bottom = next(i for i, ln in enumerate(lines) if i > top and ln.startswith("mq"))
@@ -100,7 +100,7 @@ class ReplayTests(unittest.TestCase):
         self.h.start()
 
     def _settle(self, ui):
-        ui.wait_for(lambda: all(f"FINAL-{p}" in ui.screen_text() for p in PANES), 20)
+        ui.wait_for(lambda: all(f"FINAL-{p}" in ui.screen_text() for p in PANES[::2]), 20)
         ui.drain(0.5)
 
     def test_replay_over_256kib_per_pane_equals_pyte_and_flood_after_still_catches_up_clean(self):
@@ -109,26 +109,29 @@ class ReplayTests(unittest.TestCase):
         self.assertIsNone(ui.status(), "UI exited")
         self.assertNotIn(b"Traceback", bytes(ui.output))
         text = ui.screen_text()
-        for pane in PANES:
-            self.assertIn(f"FINAL-{pane}", text, "replay tail never rendered")
+        self.assertIn("FINAL-manager_omp", text)
+        self.assertNotIn("FINAL-worker_omp", text)
+        self.assertIn("FINAL-host_shell", text)
         self.assertNotIn(CATCHUP, bytes(ui.output), "catch-up indicator shown for replay frames")
         geo = geometry(text.split("\n"))
-        self.assertEqual(len(geo), 3, text)
-        (t0, l0, h0, w0), (t1, l1, h1, w1), (t2, l2, h2, w2) = geo
-        self.assertEqual((t0, h0, l0), (t1, h1, 1), "top OMP panes are not one row")
-        self.assertEqual(l1, l0 + w0 + 2, "top OMP panes overlap or leave a gap")
-        self.assertEqual(l1 + w1 + 1, COLS, "top row does not span the full width")
+        self.assertEqual(len(geo), 2, text)
+        (t0, l0, h0, w0), (t2, l2, h2, w2) = geo
+        self.assertEqual((l0, w0), (1, COLS - 2))
         self.assertEqual((l2, w2), (1, COLS - 2), "host shell is not full width")
         self.assertEqual(t2, t0 + h0 + 2, "host shell does not sit directly below the top row")
-        for index, pane in enumerate(PANES):  # the size the UI reported to the backend is the size it draws
+        for pane in PANES:  # the size the UI reported to the backend is the size it draws
             sent = [(f.header["rows"], f.header["cols"]) for f in server.of("resize") if f.header.get("pane") == pane]
-            self.assertEqual(sent[-1], (geo[index][2], geo[index][3]), f"{pane}: reported size != drawn area")
-        for index, pane in enumerate(PANES):
-            _, _, height, width = geo[index]
+            self.assertEqual(sent[-1], geo[1 if pane == "host_shell" else 0][2:], f"{pane}: reported size != drawn area")
+        for pane in PANES:
+            if pane == "worker_omp":
+                ui.send(b"\x1d2")
+                self.assertTrue(ui.wait_text(f"FINAL-{pane}", 10), ui.screen_text())
+                self.assertNotIn("FINAL-manager_omp", ui.screen_text())
+            _, _, height, width = geo[1 if pane == "host_shell" else 0]
             screen = TerminalScreen(width, height)
             make_stream(screen).feed(self.replay[pane])  # one synchronous feed of the exact bytes
             expected = [ln.rstrip() for ln in screen.display]
-            actual = self.h.pane_lines(index)
+            actual = self.h.pane_lines(1 if pane == "host_shell" else 0)
             self.assertIn(f"ALTAPP-HEADER-{pane}", actual[0], f"{pane}: early alt-screen state lost\n" + "\n".join(actual))
             self.assertEqual(actual, expected, f"{pane}: rendered pane != synchronous pyte feed")
 
@@ -150,7 +153,7 @@ class ReplayTests(unittest.TestCase):
         self.assertIn(CATCHUP, bytes(ui.output), "live flood did not trigger catch-up")
         self.assertIsNone(ui.status(), "UI exited during flood")
         self.assertNotIn(b"Traceback", bytes(ui.output))
-        host = self.h.pane_lines(2)
+        host = self.h.pane_lines(1)
         body = [ln for ln in host if ln and "ALTAPP-HEADER" not in ln]
         self.assertTrue(any("TAILMARK-END-OF-FLOOD" in ln for ln in body), "\n".join(host))
         for ln in body:
@@ -160,8 +163,9 @@ class ReplayTests(unittest.TestCase):
         self.assertGreaterEqual(len(numbers), 5, "\n".join(host))
         self.assertEqual(numbers, list(range(numbers[0], numbers[0] + len(numbers))), "\n".join(host))
         # other panes untouched by the host flood
-        self.assertIn("FINAL-manager_omp", ui.screen_text())
         self.assertIn("FINAL-worker_omp", ui.screen_text())
+        ui.send(b"\x1d1")
+        self.assertTrue(ui.wait_text("FINAL-manager_omp", 5), ui.screen_text())
 
 
 if __name__ == "__main__":

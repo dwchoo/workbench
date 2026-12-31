@@ -88,7 +88,7 @@ async function startBridge(role: "manager" | "worker") {
 test("C-D70 (3)/(5): restart_worker and workbench_status exist for the manager only", async () => {
 	const manager = await startBridge("manager");
 	try {
-		assert.deepEqual([...manager.tools.keys()].sort(), ["restart_worker", "stop_command", "stop_survivor", "to_worker", "workbench_inbox", "workbench_logs", "workbench_records", "workbench_status"]);  // TI-11: workbench_inbox; C-D71 (1): stop_survivor (p27-cw19-test-01 edit); CS-06: stop_command (cs06-test-01 edit)
+		assert.deepEqual([...manager.tools.keys()].sort(), ["restart_worker", "stop_command", "stop_survivor", "terminal", "to_worker", "workbench_inbox", "workbench_logs", "workbench_records", "workbench_status"]);  // TI-11: workbench_inbox; C-D71 (1): stop_survivor; CS-06: stop_command; T14: terminal
 		const restart = manager.tools.get("restart_worker")!;
 		assert.deepEqual(restart.parameters.required, ["reason"], "reason is required");
 		assert.equal(restart.parameters.additionalProperties, false);
@@ -138,11 +138,15 @@ test("C-D70 (2): each role takes only its own Workbench notice types; a manager 
 		}
 		assert.equal(manager.userMessages.length, MANAGER_NOTICES.length, "each notice reaches the manager once");
 		assert.deepEqual(manager.userMessages.map(text => JSON.parse(text).workbench_notice), MANAGER_NOTICES);
-		for (const type of ["status_check", "terminal_done", "terminal_check", "bogus"]) {
+		for (const type of ["terminal_done", "terminal_check"]) {
+			manager.reply({ kind: "notice", requestId: `m${++n}`, notice: { notice_id: randomUUID(), type } });
+			assert.equal((await manager.ack(`m${n}`)).status, "api_accepted", `${type} is allowed for manager host runs`);
+		}
+		for (const type of ["status_check", "bogus"]) {
 			manager.reply({ kind: "notice", requestId: `m${++n}`, notice: { notice_id: randomUUID(), type } });
 			assert.equal((await manager.ack(`m${n}`)).status, "rejected", `${type} is not a manager notice`);
 		}
-		assert.equal(manager.userMessages.length, MANAGER_NOTICES.length);
+		assert.equal(manager.userMessages.length, MANAGER_NOTICES.length + 2);
 	} finally { await manager.close(); }
 	const worker = await startBridge("worker");
 	try {

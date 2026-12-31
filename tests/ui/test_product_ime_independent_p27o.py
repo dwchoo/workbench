@@ -43,7 +43,7 @@ from workbench.ui.product.model import HELP_LINES, ProductModel, pane_boxes
 
 P = bytes([PREFIX])
 HOLD = PARTIAL_HOLD_SECONDS + 0.001
-LETTERS = "qtchrmz"  # every letter command of the documented prefix set (C-D61: detach d -> q)
+LETTERS = "qtcHrmz"  # every letter command of the documented prefix set (C-D61: detach d -> q)
 FORBIDDEN_CTRL = {0x08: "Backspace/Ctrl-h", 0x09: "Tab/Ctrl-i", 0x0A: "LF/Ctrl-j", 0x0D: "Enter/Ctrl-m",
                   0x1B: "Esc/Ctrl-[", 0x03: "Ctrl-c (must stay unknown)", 0x1D: "the prefix itself"}
 HANGUL = {"syllable": "한", "syllable_2": "글"}  # syllables: still hinted, never guessed
@@ -78,7 +78,7 @@ def feed_parts(m, parts, t: float = 0.0, gap: float = 0.0) -> float:
 def effect(m, sender) -> tuple:
     """Everything a command can change that a user or the backend can observe, minus ids."""
     frames = tuple((kind, tuple(sorted(fields.items())), payload) for kind, fields, payload, _ in sender.sent)
-    return (m.quit, m.mouse_capture, m.zoom, m.scroll_pane, m.help_open, m.layout, frames)
+    return (m.quit, m.mouse_capture, m.zoom, m.scroll_pane, m.help_open or m.menu_help is not None, m.layout, frames)
 
 
 def perturbed():
@@ -105,7 +105,7 @@ def display(m, pane, data, seq=1):
 
 
 def cell(pane, col, row):
-    top, left, _, _ = pane_boxes(40, 150)[pane]
+    top, left, _, _ = pane_boxes(40, 150, active_agent=pane)[pane]
     return left + 1 + col, top + 1 + row
 
 
@@ -174,7 +174,7 @@ class AliasTests(unittest.TestCase):
                     self.assertEqual(effect_of(P + bytes([byte]), split=True), want, "byte-by-byte")
 
     def test_plain_english_letters_still_run_their_commands_in_both_cases(self):
-        for letter in "qtchrm":
+        for letter in "qtcrm":
             want = effect_of(P + letter.encode())
             self.assertEqual(effect_of(P + letter.upper().encode()), want, f"prefix {letter.upper()}")
         m, s = make()
@@ -228,7 +228,7 @@ class AliasTests(unittest.TestCase):
 
 
 class MenuTests(unittest.TestCase):
-    NEEDED = ("q", "t", "c", "h", "r", "m", "z", "[", "?")
+    NEEDED = ("q", "t", "c", "H", "r", "m", "z", "[", "\x1bOP")
 
     @staticmethod
     def open_menu():
@@ -280,10 +280,10 @@ class MenuTests(unittest.TestCase):
         checked = 0
         for digit in "1234567890":
             line = next(ln for ln in m.menu_lines() if re.match(rf"^[> ] {digit}\s", ln))
-            keys = re.findall(r"Ctrl-\] (Ctrl-[a-z]|\S)", re.search(r"\[(Ctrl-\] .*)\]\s*$", line).group(1))
+            keys = re.findall(r"Ctrl-\] (Ctrl-[a-z]|F1|\S)", re.search(r"\[(Ctrl-\] .*)\]\s*$", line).group(1))
             self.assertTrue(keys, f"digit {digit}: no key listed: {line!r}")
             for key in keys:
-                raw = ctrl(key[-1]) if key.startswith("Ctrl-") else key.encode()
+                raw = ctrl(key[-1]) if key.startswith("Ctrl-") else b"\x1bOP" if key == "F1" else key.encode()
                 self.assertEqual(effect_of(P + raw), self.menu_effect(digit.encode()),
                                  f"menu line {line!r}: key {key!r} does not do what digit {digit} does")
                 checked += 1
@@ -295,9 +295,9 @@ class MenuTests(unittest.TestCase):
             for name, down, enter in (("csi+CR", DOWN, b"\r"), ("ss3+LF", b"\x1bOB", b"\n")):
                 with self.subTest(digit=digit, style=name):
                     self.assertEqual(self.menu_effect(down * index + enter), want)
-        last = self.menu_effect(b"0")
+        last = effect_of(P + b"\x1b[5~")
         self.assertEqual(self.menu_effect(UP + ENTER), last, "Up from the first item wraps to the last")
-        self.assertEqual(self.menu_effect(DOWN * 10 + ENTER), self.menu_effect(ENTER), "Down wraps around")
+        self.assertEqual(self.menu_effect(DOWN * 27 + ENTER), self.menu_effect(ENTER), "Down wraps around")
         self.assertEqual(self.menu_effect(b"\x1bOA" + ENTER), last)
         self.assertEqual(self.menu_effect(DOWN + DOWN + ENTER, split=True), self.menu_effect(b"3"))
         # arrow split across reads (ESC | [ | B) must be one arrow, not a close
@@ -316,7 +316,7 @@ class MenuTests(unittest.TestCase):
     def test_no_key_reaches_a_pane_or_runs_a_command_while_the_menu_is_open(self):
         junk = [b"abcdefghijklmnopqrstuvwxyzABC", "한글ㅇㅏㅠ안녕".encode(), b"\t", b"\x7f", b"\x08", b"\x03", b"\x1a",
                 b"\x04", b"\x14", b"\x19", b"\x0f", b"\x12", b"\x05", b" ", b"[=?", b"\x1b[5~", b"\x1b[24~", b"\x1b[C",
-                b"\x1b[D", b"\x1b[5;2~", b"\x1b[6;2~", b"\x1b[I", b"\x1bb", sgr(64, *cell(PaneId.WORKER_OMP, 3, 2)),
+                b"\x1b[D", b"\x1b[5;2~", b"\x1b[6;2~", b"\x1b[I", b"\x1bb", sgr(64, *cell(PaneId.MANAGER_OMP, 3, 2)),
                 sgr(0, *cell(PaneId.HOST_SHELL, 3, 2)), sgr(0, *cell(PaneId.HOST_SHELL, 3, 2), release=True),
                 b"\x1b[200~pasted text\x1b[201~", b"\x1b[200~" + "붙여넣기 ㅇ".encode() + b"\x1b[201~"]
         for item in junk:
@@ -383,11 +383,11 @@ class MenuTests(unittest.TestCase):
     def test_menu_does_not_disturb_the_resize_repeat_window(self):
         m, s = make()
         feed(m, P + b"\x1b[D")
-        widths = m.layout
+        heights = m.layout
         feed(m, P + b" ", 0.5)  # a menu opened inside the repeat window: arrows now navigate, they do not resize
         self.assertTrue(m.menu_open)
         feed(m, DOWN + UP + b"\x1b[D", 0.6)
-        self.assertEqual(m.layout, widths)
+        self.assertEqual(m.layout, heights)
         self.assertEqual(s.of("input"), [])
 
     def test_opening_the_menu_does_not_change_scroll_mouse_or_focus_state(self):
@@ -464,10 +464,7 @@ class HangulAfterPrefixTests(unittest.TestCase):
             t = feed(m, P + text.encode())
             self.assertFalse(m.parser.prefix_active)
             if text == "ㅏ":
-                # Adapted for C-D63: prefix ㅏ is prefix k = the host terminal kill confirmation. The next plain key
-                # only cancels it (never kills, never reaches a pane); after that the state is clean as for the others.
-                self.assertTrue(m.kill_confirm_open)
-                t = feed(m, b"d", t)
+                self.assertIs(m.focus, m.active_agent)
                 self.assertFalse(m.kill_confirm_open)
                 self.assertEqual((s.of("kill_pane"), s.payloads("input"), s.payloads("paste")), ([], b"", b""))
             feed(m, b"d", t)  # a plain d is now just text for the pane, not a command
@@ -532,20 +529,20 @@ class UnaffectedBehaviourTests(unittest.TestCase):
     def test_resize_repeat_after_a_prefix_arrow_still_works_and_alias_ends_it(self):
         m, s = make()
         base = m.layout
-        t = feed(m, P + b"\x1b[D")
+        t = feed(m, P + b"\x1b[B")
         first = m.layout
         self.assertNotEqual(first, base)
-        m.handle_input(b"\x1b[D", now=0.3)  # bare arrow inside the repeat window
+        m.handle_input(b"\x1b[B", now=0.3)  # bare arrow inside the repeat window
         self.assertNotEqual(m.layout, first)
         self.assertEqual(s.of("input"), [])
         second = m.layout
         m.handle_input(P + ctrl("z"), now=0.4)  # an alias ends the repeat window and zooms
         m.flush_input(now=0.5)
         self.assertIsNotNone(m.zoom)
-        m.handle_input(b"\x1b[D", now=0.6)
+        m.handle_input(b"\x1b[B", now=0.6)
         m.flush_input(now=0.7)
         self.assertEqual(m.layout, second)
-        self.assertEqual(s.payloads("input"), b"\x1b[D")  # after the window, arrows are ordinary keys again
+        self.assertEqual(s.payloads("input"), b"\x1b[B")  # after the window, arrows are ordinary keys again
 
     def test_direct_scroll_wheel_and_shift_pgup_are_unchanged(self):
         m, s = make()
@@ -563,6 +560,7 @@ class UnaffectedBehaviourTests(unittest.TestCase):
 
     def test_mouse_wheel_still_translates_for_a_tracking_pane(self):
         m, s = make()
+        m.set_focus(PaneId.WORKER_OMP)
         display(m, PaneId.WORKER_OMP, b"\x1b[?1000h\x1b[?1006h")
         x, y = cell(PaneId.WORKER_OMP, 7, 3)
         feed(m, sgr(64, x, y))
@@ -581,7 +579,7 @@ class UnaffectedBehaviourTests(unittest.TestCase):
 
     def test_mouse_between_the_prefix_and_an_alias_does_not_cancel_the_alias(self):
         m, s = make()
-        x, y = cell(PaneId.WORKER_OMP, 3, 2)
+        x, y = cell(PaneId.MANAGER_OMP, 3, 2)
         feed(m, P + sgr(64, x, y) + ctrl("q"))
         self.assertTrue(m.quit)
 
@@ -671,9 +669,11 @@ class PtyTests(unittest.TestCase):
         server, ui = self.start()
         ui.send(P + b" ")
         self.assertTrue(ui.wait_text("명령 메뉴", 5), ui.screen_text())
-        screen = ui.screen_text()
-        row = next(ln for ln in screen.splitlines() if "detach" in ln and "Ctrl-]" in ln)
-        digit = re.search(r"\b(\d)\s", row).group(1)
+        self.assertTrue(ui.wait_text("연결 해제", 5), ui.screen_text())
+        row = next((ln for ln in ui.screen_text().splitlines() if "연결 해제" in ln and "Ctrl-q" in ln), "")
+        match = re.search(r"(\d)\s+화면", row)
+        self.assertIsNotNone(match, ui.screen_text())
+        digit = match.group(1)
         ui.send(b"\x1b[B\x1b[A")  # arrows are harmless
         time.sleep(0.2)
         self.assertEqual(server.of("input"), [])

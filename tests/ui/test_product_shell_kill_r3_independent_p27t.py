@@ -42,7 +42,7 @@ CANCEL_CHUNKS = {
     "k_then_esc_seq": b"k\x1b[A",
 }
 CONFIRM_CHUNKS = {"k": b"k", "K": b"K", "ctrl_k": b"\x0b", "jamo": JAMO_K, "jamo_space": JAMO_K + b" ",
-                  "prefix_k": P + b"k", "prefix_ctrl_k": P + b"\x0b", "prefix_jamo": P + JAMO_K}
+                  "prefix_k": P + b"K", "prefix_ctrl_k": P + b"\x0b"}
 
 
 def opened(opener, focus: str):
@@ -69,7 +69,7 @@ class MultiByteChunkCancelsTests(unittest.TestCase):
     def test_a_cancelled_chunk_leaves_a_clean_state_so_a_later_k_is_plain_text(self):
         for name, chunk in CANCEL_CHUNKS.items():
             with self.subTest(chunk=name):
-                m, s, t = opened(P + b"k", "host_shell")
+                m, s, t = opened(P + b"K", "host_shell")
                 t = feed(m, chunk, t)
                 s.sent.clear()
                 feed(m, b"k", t + 2)
@@ -78,7 +78,7 @@ class MultiByteChunkCancelsTests(unittest.TestCase):
 
     def test_the_opener_and_extra_bytes_in_one_read_also_cancel(self):
         for focus in ALL_FOCUS:
-            for name, data in {"prefix_kkk": P + b"kkk", "prefix_kls": P + b"kls\r", "prefix_k_enter": P + b"k\r",
+            for name, data in {"prefix_kkk": P + b"Kkk", "prefix_kls": P + b"Kls\r", "prefix_k_enter": P + b"K\r",
                                "prefix_ctrl_k_ctrl_k_k": P + b"\x0b\x0bk"}.items():
                 with self.subTest(focus=focus, data=name):
                     m, s = make(focus=focus)
@@ -92,7 +92,7 @@ class MultiByteChunkCancelsTests(unittest.TestCase):
         # reaches a pane; a single-byte read of k is a confirm only when it really was alone.
         for name, chunk in CANCEL_CHUNKS.items():
             with self.subTest(chunk=name):
-                m, s, t = opened(P + b"k", "manager_omp")
+                m, s, t = opened(P + b"K", "manager_omp")
                 m.handle_input(chunk, now=t)  # no flush yet: the hold timer has not run
                 m.flush_input(now=t + 1.0)
                 self.assertEqual(s.of("kill_pane"), [])
@@ -114,7 +114,7 @@ class SingleKeyConfirmsTests(unittest.TestCase):
 
     def test_split_arrival_of_the_opener_and_a_lone_k_confirms_and_two_separate_k_reads_do_not_double(self):
         m, s = make()
-        for part in (P, b"k", b"k"):  # opener split into two reads, then a lone k read
+        for part in (P, b"K", b"k"):  # opener split into two reads, then a lone k read
             m.handle_input(part, now=0.0)
             m.flush_input(now=0.5)
         self.assertEqual(len(s.of("kill_pane")), 1)
@@ -126,11 +126,11 @@ class SingleKeyConfirmsTests(unittest.TestCase):
         self.assertEqual(s.of("kill_pane"), [])
 
     def test_prefix_then_k_after_the_modal_opened_confirms(self):
-        m, s, t = opened(P + b"k", "worker_omp")
+        m, s, t = opened(P + b"K", "worker_omp")
         feed(m, P, t)
         self.assertTrue(m.kill_confirm_open, "a lone prefix must keep the confirmation open")
         self.assertEqual(s.sent, [])
-        feed(m, b"k", t + 1.0)
+        feed(m, b"K", t + 1.0)
         self.assertEqual(len(s.of("kill_pane")), 1)
         self.assertEqual(pane_frames(s), [])
 

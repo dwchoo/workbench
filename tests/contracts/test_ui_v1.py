@@ -144,11 +144,64 @@ class NegotiationAndValidationTests(unittest.TestCase):
                   "task_status": {"task_ids": [uid]},
                   "cancel_task": {"task_id": uid, "request_id": REQUEST_ID,
                                   "expect": {"status": "running", "command_id": None}, "reason": None}}
+        extras["takeover_current"] = {"target": {"generation": 1, "request_id": "run1", "owner_epoch": 2}}
+        extras["decide_host_commands"] = {"approval_id": uid, "approve": True}
+        extras["set_host_executor"] = {"executor": "manager", "epoch": uid}
+        extras["shell_tab"] = {"op": "new_local"}
+        # Also verify every shell_tab op parses strictly.
+        import base64
+        for op_fields in (
+            {"op": "new_ssh", "destination": "dgx-spark"},
+            {"op": "close", "shell_id": uid, "generation": 1},
+            {"op": "enable", "shell_id": uid, "generation": 1},
+            {"op": "disable", "shell_id": uid, "generation": 1},
+            {"op": "executor", "shell_id": uid, "generation": 1, "executor": "manager", "epoch": uid},
+            {"op": "input", "shell_id": uid, "generation": 1, "data_b64": base64.b64encode(b"ls\n").decode("ascii")},
+            {"op": "resize", "shell_id": uid, "generation": 1, "rows": 24, "cols": 80},
+        ):
+            with self.subTest(shell_tab=op_fields["op"]):
+                parsed = self.parse(ui_v1.request(ClientType.SHELL_TAB, "st1", **op_fields))
+                self.assertIs(parsed.type, ClientType.SHELL_TAB)
+        for bad_fields in (
+            {"op": "bogus"},
+            {"op": "close"},
+            {"op": "input", "shell_id": uid, "generation": 1, "data_b64": "!!!not-base64!!!"},
+        ):
+            with self.subTest(bad_shell_tab=bad_fields), self.assertRaises(ContractError):
+                self.parse(ui_v1.request(ClientType.SHELL_TAB, "st-bad", **bad_fields))
         for kind in ClientType:
             if kind is ClientType.HELLO:
                 continue
             message = self.parse(ui_v1.request(kind, "id1", **extras.get(kind.value, {})))
             self.assertIs(message.type, kind)
+
+    def test_shell_tab_rename_validation(self):
+        uid = "12345678-1234-4234-8234-123456789abc"
+        for raw, expected in (
+            ("a", "a"),
+            ("  학습탭  ", "학습탭"),
+            ("가" * 32, "가" * 32),
+            ("  " + "x" * 32 + "  ", "x" * 32),
+        ):
+            with self.subTest(title=raw):
+                parsed = self.parse(ui_v1.request(
+                    ClientType.SHELL_TAB, "rn1", op="rename", shell_id=uid, generation=1, title=raw,
+                ))
+                self.assertIs(parsed.type, ClientType.SHELL_TAB)
+                self.assertEqual(expected, parsed.fields["title"])
+        for bad_fields in (
+            {"op": "rename", "shell_id": uid, "generation": 1},
+            {"op": "rename", "shell_id": uid, "generation": 1, "title": ""},
+            {"op": "rename", "shell_id": uid, "generation": 1, "title": "   "},
+            {"op": "rename", "shell_id": uid, "generation": 1, "title": "가" * 33},
+            {"op": "rename", "shell_id": uid, "generation": 1, "title": "bad\nname"},
+            {"op": "rename", "shell_id": uid, "generation": 1, "title": "bad\x1b[31m"},
+            {"op": "rename", "shell_id": uid, "generation": 1, "title": 123},
+            {"op": "rename", "generation": 1, "title": "ok"},
+            {"op": "rename", "shell_id": uid, "title": "ok"},
+        ):
+            with self.subTest(bad_rename=bad_fields), self.assertRaises(ContractError):
+                self.parse(ui_v1.request(ClientType.SHELL_TAB, "rn-bad", **bad_fields))
 
     def test_restart_pane_names_one_pane_and_carries_no_payload(self):
         for pane in PaneId:

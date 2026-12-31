@@ -74,6 +74,7 @@ class UiClient:
         self.pending: list[ui_v1.Frame] = []
         self.displays: list[ui_v1.Frame] = []
         self.states: list[dict[str, Any]] = []
+        self.ordered_events = False  # The attached TUI consumes state and results in wire order.
         self.closing: dict[str, Any] | None = None
         self.on_display: Callable[[ui_v1.Frame], None] | None = None
         self.welcome: dict[str, Any] | None = None
@@ -116,7 +117,7 @@ class UiClient:
                     self.on_display(frame)
                 else:
                     self.displays.append(frame)
-            elif kind == ServerType.STATE.value:
+            elif kind == ServerType.STATE.value and not self.ordered_events:
                 self.states.append(frame.header.get("snapshot", {}))
             elif kind == ServerType.CLOSING.value:
                 self.closing = frame.header

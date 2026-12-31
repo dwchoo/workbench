@@ -446,6 +446,7 @@ class OmpCopyTmuxPtyTests(unittest.TestCase):
         server.display("host_shell", b"$ " + omp_copy("host secret"), seq=20)
         server.display("worker_omp", b"\x1b]52;c;?\x07read", seq=21)
         server.display("worker_omp", b"\x1b]52;c;@@@@\x07bad", seq=22)
+        os.write(master, b"\x1d2")  # expose the Worker output already consumed in the background
         self.assertTrue(self.until(lambda: "bad" in self.tmux("capture-pane", "-p", "-t", "wb").stdout, raw))
         self.read_client(raw, 0.5)
         self.assertEqual("worker copy 2", self.buffer())

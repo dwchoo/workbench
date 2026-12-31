@@ -143,7 +143,7 @@ test("the worker's terminal text names the Task refusal and the script file, not
 	} finally { await worker.close(); }
 	const manager = await startBridge("manager");
 	try {
-		assert.ok(!manager.tools.has("terminal"), "the manager does not run the commands itself");
+		assert.ok(manager.tools.has("terminal"), "T14: manager shares the Host terminal");
 		const message = flat(manager.tools.get("to_worker")!.parameters.properties.message.description);
 		assert.match(message, /exact commands themselves in commands/i);
 	} finally { await manager.close(); }

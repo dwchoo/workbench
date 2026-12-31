@@ -334,3 +334,21 @@ def modes_restored(output: bytes) -> dict[str, bool]:
     hidden, shown = last(b"\x1b[?25l"), last(b"\x1b[?25h")
     checks["cursor_visible"] = hidden < 0 or shown > hidden
     return checks
+
+
+# Real PTY tests use isolated, offline OMP Manager and Pi Worker doubles.
+AGENT_STUB_HEADER = '''#!/usr/bin/env python3
+import json, os, sys, tty
+if "auth" in sys.argv and "check" in sys.argv:
+    sys.exit(0)
+if os.environ.get("WORKBENCH_PI_ISOLATION_PROBE") == "1":
+    print(json.dumps({"type":"workbench_pi_isolation", "tools":[
+        "to_manager", "terminal", "workbench_records", "workbench_logs"], "contextFiles":[]}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        data = {"commands":[{"source":"skill", "name":"skill:to-manager"}]} if request["type"] == "get_commands" else {}
+        print(json.dumps({"type":"response","id":request["id"],"success":True,"data":data}), flush=True)
+    sys.exit(0)
+if "--version" in sys.argv:
+    print("omp/18.2.10"); sys.exit(0)
+'''

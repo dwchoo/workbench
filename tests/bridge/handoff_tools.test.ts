@@ -97,9 +97,9 @@ test("manager and worker retain their role tools alongside logs and records", as
 			// C-D70: the manager also has its recovery tools restart_worker and workbench_status;
 			// C-D71 (1): and stop_survivor for processes a previous backend left running.
 			assert.deepEqual([...bridge.tools.keys()], role === "worker" ? ["workbench_records", "workbench_logs", own, "terminal"]
-				// Task Inbox (TI-11): and workbench_inbox for the request review results.
+				// Task Inbox (TI-11): workbench_inbox; T14: shared Host terminal for manager too.
 				: ["workbench_records", "workbench_logs", own, "restart_worker", "workbench_status", "stop_survivor", "stop_command",
-					"workbench_inbox"], `${role} tools`);
+					"workbench_inbox", "terminal"], `${role} tools`);
 			assert.equal(bridge.tools.has(other), false);
 			const tool = bridge.tools.get(own)!;
 			assert.equal(tool.loadMode, "essential", "schema must reach the provider without xd:// discovery");
@@ -111,8 +111,9 @@ test("manager and worker retain their role tools alongside logs and records", as
 			assert.deepEqual(tool.parameters.properties.kind.enum, kinds);
 			assert.deepEqual([...tool.parameters.required].sort(), ["kind", "message"]);
 			if (own === "to_worker") {
-				// C-D66: one task at a time, no approval step, worker_busy while busy.
-				assert.match(tool.description, /The worker does ONE task at a time\. If it is busy you get worker_busy with the current task; wait for its to_manager report \(done\/blocked\) or cancel the task\./);
+				// Multi-tab update: distinct work Tasks on explicit shell_id run concurrently; legacy/experiment stay single-task.
+				assert.match(tool.description, /Distinct work Tasks may be assigned concurrently to distinct explicit shell_id targets\./);
+				assert.match(tool.description, /Legacy work and experiments remain single-task\. On worker_busy, wait for that Task's report or cancel it\./);
 				assert.doesNotMatch(tool.description, /approval_pending/);
 			}
 		} finally { await bridge.close(); }
@@ -121,7 +122,7 @@ test("manager and worker retain their role tools alongside logs and records", as
 	try {
 		const props = manager.tools.get("to_worker")!.parameters.properties;
 		assert.deepEqual(Object.keys(props).sort(),
-			["analysis", "cancel", "commands", "kind", "message", "request_id", "run", "spec", "task_id"]);
+			["analysis", "cancel", "commands", "kind", "message", "request_id", "run", "shell_id", "spec", "task_id"]);
 		assert.deepEqual(props.cancel.type, ["boolean", "null"]);
 		assert.deepEqual(Object.keys(props.spec.properties).sort(), ["execution", "goal", "instructions", "paths"]);
 		assert.deepEqual(Object.keys(props.spec.properties.execution.properties).sort(),
@@ -463,15 +464,15 @@ test("worker registers terminal: strict, essential, one nullable command (no wai
 		assert.equal(tool.loadMode, "essential");
 		const parameters = tool.parameters as Schema;
 		assert.equal(parameters.additionalProperties, false);
-		// C-D68 (9): the wait is fixed at 120 s; the worker sets none.
-		assert.deepEqual(Object.keys(parameters.properties), ["command", "stop"]);  // CS-06: additive optional stop
-		assert.deepEqual([...parameters.required], ["command"]);
+		// C-D68 (9): the wait is fixed at 120 s; T14 + shell tabs add nullable observe/cursor/epoch/commands/shell_id/shell_generation/task_id.
+		assert.deepEqual(Object.keys(parameters.properties).sort(), ["command", "commands", "cursor", "epoch", "observe", "shell_generation", "shell_id", "stop", "task_id"]);
+		assert.deepEqual([...parameters.required].sort(), ["command", "commands", "cursor", "epoch", "observe", "shell_generation", "shell_id", "stop", "task_id"]);
 		assert.deepEqual(parameters.properties.command.type, ["string", "null"]);
 		assert.doesNotMatch(JSON.stringify(parameters) + tool.description, /timeout_seconds|1800/);
-		assert.match(tool.description, /waits up to 120 s for the exit/);
-		// C-D68 (7): the host shell's current directory (where the user last cd'd), not the project directory.
-		assert.match(parameters.properties.command.description, /current directory of the host terminal/);
-		assert.match(parameters.properties.command.description, /null returns the current state at once \(never waits\)/);
+		assert.match(tool.description, /waits up to 120 s for exit; SSH may return running immediately/);
+		// C-D68 (7): the selected tab's current directory (where the user last cd'd), not the project directory.
+		assert.match(parameters.properties.command.description, /selected tab's current directory/);
+		assert.match(parameters.properties.command.description, /Null fetches at once/);
 		assert.doesNotMatch(parameters.properties.command.description, /project directory/);
 		// C-D69 (6): a Task's commands are the only ones run; a long one runs from a Workbench script file.
 		assert.match(parameters.properties.command.description, /about 2,800 plain ASCII characters/);
@@ -482,9 +483,9 @@ test("worker registers terminal: strict, essential, one nullable command (no wai
 		assert.doesNotMatch(tool.description, /project directory/);
 		for (const needle of [/Workbench host terminal \(visible to the user\)/, /exit code/, /every shell command/,
 			/no other way to run commands/, /only when the host terminal is free/, /host_terminal_busy/,
-			/One command at a time/, /terminal_command_running/, /keeps running/,
+			/One command at a time per tab/, /terminal_command_running/, /keeps running/,
 			// C-D68 (8): on running the worker ends its turn; Workbench checks every 60 s and notifies the end.
-			/status running: end your turn and do not start another command/,
+			/status running: do not start another command on that tab; end your turn/,
 			/check every 60 s while it runs and a completion notice when it exits/,
 			// smoke-01 M3: no progress spam after running.
 			/do not send progress reports about it unless the user or the manager asks or a check shows a problem/,
@@ -496,7 +497,8 @@ test("worker registers terminal: strict, essential, one nullable command (no wai
 		for (const text of [tool.description, parameters.properties.command.description]) {
 			assert.doesNotMatch(text, /wait for it again|waits again|to wait again/, "no re-wait loop");
 		}
-		for (const args of [{ command: "pytest -q" }, { command: null }]) {
+		const empty = { stop: null, observe: null, cursor: null, epoch: null, commands: null, shell_id: null, shell_generation: null, task_id: null };
+		for (const args of [{ ...empty, command: "pytest -q" }, { ...empty, command: null }]) {
 			assert.deepEqual(schemaErrors(parameters, args), [], JSON.stringify(args));
 		}
 		assert.notDeepEqual(schemaErrors(parameters, { command: "ls", cwd: "/" }), []);
@@ -504,7 +506,7 @@ test("worker registers terminal: strict, essential, one nullable command (no wai
 	} finally { await worker.close(); }
 	const manager = await startBridge("manager");
 	try {
-		assert.equal(manager.tools.has("terminal"), false, "the manager keeps its own OMP tools (C-D68 (3))");
+		assert.equal(manager.tools.has("terminal"), true, "T14: manager shares the Host terminal");
 		const description = manager.tools.get("to_worker")!.description;
 		assert.match(description, /The worker does the delegated task, not you: do not do it yourself/);
 		assert.match(description, /wait for the worker's to_manager report/);
@@ -530,7 +532,9 @@ test("terminal sends one tool_request and outlives the 10 s handoff timeout", as
 		await delay(10_400);
 		const backendResult = { status: "exited", exit_code: 0, output_tail: "1 passed", log_path: "/tmp/x.log" };
 		bridge.reply({ kind: "tool_result", requestId: request.requestId, toolCallId: "call-term", result: backendResult });
-		assert.deepEqual(textOf(await pending), backendResult);
+		const delivered = textOf(await pending);
+		assert.deepEqual(delivered, { status: "exited", exit_code: 0, output_tail: "1 passed" });
+		assert.equal("log_path" in delivered, false);
 		assert.equal(bridge.frames.filter(frame => frame.kind === "tool_request").length, 0, "exactly one request frame");
 	} finally { await bridge.close(); }
 });
@@ -597,8 +601,8 @@ test("worker takes a Workbench notice only when idle and unpaused, once per noti
 	try {
 		manager.reply({ kind: "notice", requestId: "m1", notice: { notice_id: randomUUID(), type: "terminal_check" } });
 		const ack = await manager.waitFor(frame => frame.kind === "api_ack" && frame.requestId === "m1");
-		assert.equal(ack.status, "rejected");
-		assert.equal(manager.userMessages.length, 0);
+		assert.equal(ack.status, "api_accepted");
+		assert.equal(manager.userMessages.length, 1);
 	} finally { await manager.close(); }
 });
 
@@ -706,7 +710,13 @@ test("Workbench notice types are per role: manager recovery notices, worker stat
 		}
 		assert.deepEqual(manager.userMessages.map(text => JSON.parse(text).workbench_notice),
 			["worker_stalled", "report_delivery_unknown", "worker_restarted", "manager_recovery", "worker_terminal_done"]);
-		for (const type of ["terminal_check", "terminal_done", "status_check", "other"]) {
+		for (const type of ["terminal_check", "terminal_done"]) {
+			const rid = `m-${index += 1}`;
+			manager.reply({ kind: "notice", requestId: rid, notice: { notice_id: randomUUID(), type } });
+			const ack = await manager.waitFor(frame => frame.kind === "api_ack" && frame.requestId === rid);
+			assert.equal(ack.status, "api_accepted", type);
+		}
+		for (const type of ["status_check", "other"]) {
 			manager.reply({ kind: "notice", requestId: "mx", notice: { notice_id: randomUUID(), type } });
 			const ack = await manager.waitFor(frame => frame.kind === "api_ack" && frame.requestId === "mx");
 			assert.equal(ack.status, "rejected", type);
@@ -715,7 +725,7 @@ test("Workbench notice types are per role: manager recovery notices, worker stat
 		manager.reply({ kind: "notice", requestId: "busy", notice: { notice_id: randomUUID(), type: "worker_stalled" } });
 		const busy = await manager.waitFor(frame => frame.kind === "api_ack" && frame.requestId === "busy");
 		assert.equal(busy.status, "deferred", "a busy manager gets nothing");
-		assert.equal(manager.userMessages.length, 5);
+		assert.equal(manager.userMessages.length, 7);
 	} finally { await manager.close(); }
 	const worker = await startBridge("worker");
 	try {

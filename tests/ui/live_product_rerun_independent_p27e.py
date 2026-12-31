@@ -3,7 +3,7 @@
 Reuses the p27-cw06-test-01 harness (LiveTerm, teardown with exact-identity residue check).
 - F1-sh: host shell is dash (PATH without bash, as the CW-17 START test): bracketed paste markers must
   not reach `cat > f` nor the dash prompt.  Also bash `cat > f` plain text (S5).
-- F6-ui: after a typed multi-line heredoc, `wb-handoff` + prefix h refusal notice shows held reasons.
+- F6-ui: after a typed multi-line heredoc, `wb-handoff` + prefix Ctrl-o refusal notice shows held reasons.
 - P-C-AC-14 (real OMP, at most 2 tiny model turns in total): (a) Esc cancels a manager turn, visible in the
   pane; (b) approval/confirmation prompt through the UI, or not-applicable with evidence.
 Run: PYTHONPATH=src:tests/ui python -m unittest tests/ui/live_product_rerun_independent_p27e.py
@@ -116,7 +116,7 @@ class RerunLiveProbe(L.LiveProductOmpProbe):
         ui.send(b"wb-handoff\r")
         ui.pause(2.0)
         s0 = self.status()["panes"]["host_shell"]["shell"]
-        ui.send(PREFIX + b"h")
+        ui.send(PREFIX + b"\x0f")
         ui.pause(1.5)
         s1 = self.status()["panes"]["host_shell"]["shell"]
         footer = ui.line(ui.rows - 1).strip()[:200]

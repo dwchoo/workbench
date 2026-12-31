@@ -165,12 +165,12 @@ class PauseResumeConfirmationTests(unittest.TestCase):
 
     def test_kill_confirmation_still_works_and_never_pauses(self):
         self.automation("active")
-        self.m.handle_input(P + b"k")
+        self.m.handle_input(P + b"K")
         self.assertTrue(self.m.kill_confirm_open)
         self.assertFalse(self.m.pause_confirm_open)
         self.m.handle_input(b"p")  # p does not confirm a kill and does not pause
         self.assertEqual(self.m.sender.of("kill_pane") + self.m.sender.of("pause"), [])
-        self.m.handle_input(P + b"k")
+        self.m.handle_input(P + b"K")
         self.m.handle_input("ㅏ".encode())
         self.assertEqual(len(self.m.sender.of("kill_pane")), 1)
         self.assertEqual(self.m.sender.of("pause"), [])

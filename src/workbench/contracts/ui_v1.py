@@ -86,6 +86,13 @@ or without a Task (``label`` is its first line, at most about 120 characters) or
 the Manager's running experiment command (``command_id`` = its ``run_id``,
 ``label`` ``experiment <first 8 characters>``). A program the user started in
 the shell is never listed. The UI offers ``prefix x`` only for it.
+For a verified manager-owned foreground run, ``shell.takeover_target`` is
+``{generation, request_id, owner_epoch}`` (Host pane generation, managed request,
+input ownership epoch). The primary attachment may echo it as ``target`` on
+``takeover_current`` to request and confirm that same run without forwarding
+input. Success returns ``shell``; a stale or uncertain target is held. When absent,
+the existing separate takeover request and confirmation remain available.
+
 ``operated_by`` (additive, C-D68) is ``"worker"`` while the worker OMP's
 ``terminal`` command holds the host shell (its start through its give-back),
 else null; a client shows the worker as the host terminal's user then (the
@@ -384,6 +391,10 @@ class ClientType(StrEnum):
     FOCUS = "focus"
     TAKEOVER_REQUEST = "takeover_request"
     TAKEOVER_CONFIRM = "takeover_confirm"
+    TAKEOVER_CURRENT = "takeover_current"
+    DECIDE_HOST_COMMANDS = "decide_host_commands"
+    SET_HOST_EXECUTOR = "set_host_executor"
+    SHELL_TAB = "shell_tab"
     HANDOFF = "handoff"
     SHUTDOWN_REQUEST = "shutdown_request"
     SHUTDOWN_CONFIRM = "shutdown_confirm"
@@ -644,6 +655,58 @@ def parse_client_frame(frame: Frame, version: int | None) -> ClientMessage:
             raise ContractError(f"{kind.value} carries no fields: {', '.join(map(str, extra))}")
     elif kind in _PAYLOAD_TYPES:
         fields["pane"] = _pane(header.get("pane"))
+    elif kind is ClientType.SHELL_TAB:
+        op = header.get("op")
+        if op not in ("new_local", "new_ssh", "close", "enable", "disable", "executor", "executor_all",
+                      "input", "resize", "rename"):
+            raise ContractError("unknown shell_tab operation")
+        fields["op"] = op
+        if op == "new_ssh":
+            fields["destination"] = _request_id(header.get("destination"))
+        if op == "executor_all":
+            targets = header.get("targets")
+            if not isinstance(targets, list) or not 1 <= len(targets) <= 13:
+                raise ContractError("expected 1 to 13 shell targets")
+            seen = set()
+            for target in targets:
+                if not isinstance(target, dict) or set(target) != {"shell_id", "generation", "epoch"}:
+                    raise ContractError("invalid shell target")
+                key = _request_id(target["shell_id"])
+                if key in seen:
+                    raise ContractError("duplicate shell target")
+                seen.add(key)
+                _dimension(target["generation"], "generation", 2**63 - 1)
+                _request_id(target["epoch"])
+            fields["targets"] = targets
+        elif op not in ("new_local", "new_ssh"):
+            fields["shell_id"] = _request_id(header.get("shell_id"))
+            fields["generation"] = _dimension(header.get("generation"), "generation", 2**63 - 1)
+        if op == "rename":
+            title = header.get("title")
+            if not isinstance(title, str) or not title.isprintable() or not 1 <= len(title.strip()) <= 32:
+                raise ContractError("title must contain 1 to 32 printable characters")
+            fields["title"] = title.strip()
+        if op in ("executor", "executor_all"):
+            if header.get("executor") not in ("worker", "manager"):
+                raise ContractError("invalid shell executor")
+            fields["executor"] = header["executor"]
+            if op == "executor":
+                fields["epoch"] = _request_id(header.get("epoch"))
+        if op == "resize":
+            fields["rows"] = _dimension(header.get("rows"), "rows", MAX_TERMINAL_ROWS)
+            fields["cols"] = _dimension(header.get("cols"), "cols", MAX_TERMINAL_COLUMNS)
+        if op == "input":
+            import base64
+            data = header.get("data_b64")
+            if not isinstance(data, str) or not data:
+                raise ContractError("missing input data")
+            try:
+                base64.b64decode(data, validate=True)
+            except ValueError as exc:
+                raise ContractError("invalid base64 input") from exc
+            fields["data_b64"] = data
+        if set(header) - {"v", "type", "id"} != set(fields):
+            raise ContractError("unexpected shell_tab fields")
     elif kind is ClientType.RESIZE:
         fields["pane"] = _pane(header.get("pane")) if header.get("pane") is not None else None
         fields["rows"] = _dimension(header.get("rows"), "rows", MAX_TERMINAL_ROWS)
@@ -659,6 +722,24 @@ def parse_client_frame(frame: Frame, version: int | None) -> ClientMessage:
                               _dimension(size["cols"], "cols", MAX_TERMINAL_COLUMNS))
         else:
             fields["size"] = None
+    elif kind is ClientType.DECIDE_HOST_COMMANDS:
+        fields["approval_id"] = _request_id(header.get("approval_id"))
+        if type(header.get("approve")) is not bool:
+            raise ContractError("approve must be a boolean")
+        fields["approve"] = header["approve"]
+    elif kind is ClientType.SET_HOST_EXECUTOR:
+        if header.get("executor") not in ("worker", "manager"):
+            raise ContractError("executor must be worker or manager")
+        fields["executor"] = header["executor"]
+        fields["epoch"] = _request_id(header.get("epoch"))
+    elif kind is ClientType.TAKEOVER_CURRENT:
+        target = header.get("target")
+        if not isinstance(target, dict) or set(target) != {"generation", "request_id", "owner_epoch"}:
+            raise ContractError("target must be {generation, request_id, owner_epoch}")
+        for field in ("generation", "owner_epoch"):
+            if type(target[field]) is not int or target[field] < 1:
+                raise ContractError(f"target.{field} must be a positive integer")
+        fields["target"] = {**target, "request_id": _request_id(target["request_id"])}
     elif kind is ClientType.STOP_COMMAND:
         fields["command_id"] = _canonical_uuid(header.get("command_id"), "command_id")
     elif kind is ClientType.SHUTDOWN_CONFIRM:
